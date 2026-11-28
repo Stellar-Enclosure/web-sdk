@@ -36,6 +36,8 @@ export interface PublicOAuthIdentity {
   readonly clientId: string
   readonly resource: string
   readonly accessExpiresAt: number
+  readonly displayName?: string
+  readonly username?: string
 }
 
 export interface PublicOAuthLoginResult {
@@ -206,7 +208,7 @@ export const createPublicOAuthClient = (options: PublicOAuthClientOptions): Publ
     if (identityClaims.nonce !== tx.nonce || (identityClaims.azp !== undefined && identityClaims.azp !== registration.clientId)
       || accessClaims.sub !== identityClaims.sub || accessClaims.principal_type !== 'USER' || accessClaims.scope_context !== 'TENANT'
       || accessClaims.tenant_id !== registration.tenantId || accessClaims.client_id !== registration.clientId
-      || !equalScopes(accessClaims.scope, registration.scopes)) {
+      || !grantedScopes(accessClaims.scope, registration.scopes)) {
       fail('INVALID_TOKEN')
     }
     if (identityClaims.at_hash !== undefined) {
@@ -224,8 +226,11 @@ export const createPublicOAuthClient = (options: PublicOAuthClientOptions): Publ
       && other.token && other.token.identity.accessExpiresAt > now && other.token.identity.subject !== identityClaims.sub)) {
       fail('INVALID_TOKEN')
     }
+    const hasProfile = (accessClaims.scope as string).split(' ').includes('profile')
     const identity = Object.freeze({ issuer: registration.issuer, tenantId: registration.tenantId,
-      subject: identityClaims.sub, clientId: registration.clientId, resource: registration.resource, accessExpiresAt })
+      subject: identityClaims.sub, clientId: registration.clientId, resource: registration.resource, accessExpiresAt,
+      displayName: hasProfile ? profileText(identityClaims.name, 256) : undefined,
+      username: hasProfile ? profileText(identityClaims.preferred_username, 128) : undefined })
     invalidate(session)
     session.token = { identity, value: access }
     session.expiryTimer = setTimeout(() => invalidate(session), accessExpiresAt - now)
@@ -520,8 +525,18 @@ async function importKey(jwks: unknown, kid: string, crypto: Crypto): Promise<Cr
   return key
 }
 
-function equalScopes(value: unknown, expected: readonly string[]): boolean {
+function grantedScopes(value: unknown, expected: readonly string[]): boolean {
   if (typeof value !== 'string' || value.length > 8320) return false
-  const scopes = value.split(' ').sort()
-  return scopes.length === expected.length && expected.every((scope, index) => scopes[index] === scope)
+  const scopes = value.split(' ')
+  return scopes.includes('openid') && new Set(scopes).size === scopes.length
+    && scopes.every(scope => identifier.test(scope) && expected.includes(scope))
+}
+
+function profileText(value: unknown, maximumLength: number): string | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'string' || !value.trim() || value.length > maximumLength
+    || [...value].some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)) {
+    return fail('INVALID_TOKEN')
+  }
+  return value.trim()
 }

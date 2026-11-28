@@ -160,6 +160,70 @@ describe('tenant public OAuth authorization', () => {
     expect(f.values.size).toBe(0)
   })
 
+  it('accepts a user-approved subset without requiring unapproved optional scopes', async () => {
+    const reg = { ...primary, scopes: ['openid', 'profile', 'knowledge:read'] }
+    const f = fixture([reg])
+    const address = await start(f)
+    const signed = await tokens(reg, address.searchParams.get('nonce')!, {}, { scope: 'openid knowledge:read' })
+    callbackTokens(f, signed)
+
+    await expect(f.client.completeRedirect(redirect(address))).resolves.toMatchObject({
+      returnTo: '/dashboard', identity: { subject: 'subject-123', resource: reg.resource },
+    })
+    expect(f.client.authority().authorizationHeader()).toBe('Bearer ' + signed.access_token)
+    expect(f.values.size).toBe(0)
+  })
+
+  it.each(['knowledge:read', 'openid openid', 'openid  knowledge:read', 'openid\tknowledge:read'])
+  ('rejects malformed or non-OIDC approved scopes (%s)', async scope => {
+    const f = fixture([primary])
+    const address = await start(f)
+    callbackTokens(f, await tokens(primary, address.searchParams.get('nonce')!, {}, { scope }))
+
+    await expect(f.client.completeRedirect(redirect(address))).rejects.toMatchObject({ code: 'INVALID_TOKEN' })
+    expect(f.client.identity()).toBeUndefined()
+  })
+
+  it('returns profile names only from the verified ID token after profile consent', async () => {
+    const reg = { ...primary, scopes: ['openid', 'profile', 'knowledge:read'] }
+    const f = fixture([reg])
+    const address = await start(f)
+    callbackTokens(f, await tokens(reg, address.searchParams.get('nonce')!, {
+      name: '星垣管理员', preferred_username: 'stellar-admin',
+    }, { name: 'Untrusted access-token profile', preferred_username: 'wrong-name' }))
+
+    await expect(f.client.completeRedirect(redirect(address))).resolves.toMatchObject({
+      identity: { displayName: '星垣管理员', username: 'stellar-admin', subject: 'subject-123' },
+    })
+    expect(f.client.identity()).toMatchObject({ displayName: '星垣管理员', username: 'stellar-admin' })
+  })
+
+  it('omits names when profile was not approved', async () => {
+    const reg = { ...primary, scopes: ['openid', 'profile', 'knowledge:read'] }
+    const f = fixture([reg])
+    const address = await start(f)
+    callbackTokens(f, await tokens(reg, address.searchParams.get('nonce')!, {
+      name: 'Unapproved name', preferred_username: 'unapproved-username',
+    }, { scope: 'openid knowledge:read' }))
+
+    const result = await f.client.completeRedirect(redirect(address))
+    expect(result.identity.displayName).toBeUndefined()
+    expect(result.identity.username).toBeUndefined()
+  })
+
+  it.each([
+    { name: 'a'.repeat(257) }, { name: 'name\nwith control' }, { name: 12 },
+    { preferred_username: 'a'.repeat(129) }, { preferred_username: ' ' },
+  ])('rejects invalid verified profile claims (%j)', async profile => {
+    const reg = { ...primary, scopes: ['openid', 'profile', 'knowledge:read'] }
+    const f = fixture([reg])
+    const address = await start(f)
+    callbackTokens(f, await tokens(reg, address.searchParams.get('nonce')!, profile))
+
+    await expect(f.client.completeRedirect(redirect(address))).rejects.toMatchObject({ code: 'INVALID_TOKEN' })
+    expect(f.client.identity()).toBeUndefined()
+  })
+
   it('rejects a changed signature, an unexpected refresh token and misplaced authority responses', async () => {
     const f = fixture()
     let address = await start(f)

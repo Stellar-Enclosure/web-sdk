@@ -19,3 +19,5 @@ stellar-enclosure-archetypes/.generated.*/
 
 .generated/
 /permission-toolchain.lock.json
+
+/.stellar-ci/
