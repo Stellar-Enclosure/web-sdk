@@ -62,7 +62,12 @@ node scripts/permission-manifest.mjs lock --mode PINNED_COMMIT --sdk-commit "$CI
   --artifact "$PAC_CONTRACT_ARTIFACT" --artifact-sha256 "$contract_sha" \
   --contract-directory permission-contract --output "$PAC_TOOLCHAIN_LOCK"
 node scripts/permission-manifest.mjs prepare --lock "$PAC_TOOLCHAIN_LOCK" --artifact "$PAC_CONTRACT_ARTIFACT"
-npm test
+# The offline tests include rejection cases that require LOCAL_UNCOMMITTED mode.
+test_lock="$work/test-toolchain.lock.json"
+node scripts/permission-manifest.mjs lock --mode LOCAL_UNCOMMITTED \
+  --artifact "$PAC_CONTRACT_ARTIFACT" --artifact-sha256 "$contract_sha" \
+  --contract-directory permission-contract --output "$test_lock"
+PAC_TOOLCHAIN_LOCK="$test_lock" npm test
 node scripts/permission-manifest.mjs verify --lock "$PAC_TOOLCHAIN_LOCK" --purpose distribution
 
 push_auth=$(printf '%s:%s' "$NEXUS_PUBLISHER_USER" "$NEXUS_PUBLISHER_PASSWORD" | base64 | tr -d '\n')
