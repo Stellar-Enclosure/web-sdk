@@ -57,13 +57,13 @@ unset pull_auth
 printf '%s  %s\n' "$contract_sha" "$PAC_CONTRACT_ARTIFACT" | sha256sum --check --status
 
 npm ci --ignore-scripts --no-audit --no-fund --registry "$base/npm-public/"
-export PAC_TOOLCHAIN_LOCK="$work/permission-toolchain.lock.json"
+export PAC_TOOLCHAIN_LOCK="$CI_PROJECT_DIR/.generated/internal-release-toolchain.lock.json"
 node scripts/permission-manifest.mjs lock --mode PINNED_COMMIT --sdk-commit "$CI_COMMIT_SHA" \
   --artifact "$PAC_CONTRACT_ARTIFACT" --artifact-sha256 "$contract_sha" \
   --contract-directory permission-contract --output "$PAC_TOOLCHAIN_LOCK"
 node scripts/permission-manifest.mjs prepare --lock "$PAC_TOOLCHAIN_LOCK" --artifact "$PAC_CONTRACT_ARTIFACT"
 # The offline tests include rejection cases that require LOCAL_UNCOMMITTED mode.
-test_lock="$work/test-toolchain.lock.json"
+test_lock="$CI_PROJECT_DIR/.generated/internal-test-toolchain.lock.json"
 node scripts/permission-manifest.mjs lock --mode LOCAL_UNCOMMITTED \
   --artifact "$PAC_CONTRACT_ARTIFACT" --artifact-sha256 "$contract_sha" \
   --contract-directory permission-contract --output "$test_lock"
