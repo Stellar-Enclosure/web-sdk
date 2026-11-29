@@ -90,6 +90,7 @@ export interface RouteRequest {
   readonly requestId: number
   readonly mode: 'push' | 'replace'
   readonly target: RouteTarget
+  readonly title?: string
 }
 
 export interface WorkbenchPort {
@@ -342,6 +343,9 @@ export function validateRouteRequest(request: unknown): request is RouteRequest 
     return false
   }
   if (candidate.mode !== 'push' && candidate.mode !== 'replace') {
+    return false
+  }
+  if (candidate.title !== undefined && (!isPlainText(candidate.title) || /\p{Cc}/u.test(candidate.title))) {
     return false
   }
   return normalizeRouteTarget(candidate.target) !== undefined

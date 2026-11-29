@@ -73,6 +73,8 @@ function createHostSpy() {
   }
 }
 
+type ProbeNavigation = (path: string, search?: string, options?: { readonly title?: string }) => BridgeResult
+
 function ProbeChild({
   tabKey,
   dirty = false,
@@ -82,13 +84,13 @@ function ProbeChild({
   readonly tabKey: string
   readonly dirty?: boolean
   readonly pendingMutation?: boolean
-  readonly onNavReady?: (requestNav: (path: string, search?: string) => BridgeResult) => void
+  readonly onNavReady?: (requestNav: ProbeNavigation) => void
 }) {
   const ctx = useEmbeddedWorkbench()
   useWorkbenchLeaveGuard(tabKey, { dirty, pendingMutation })
   useEffect(() => {
     if (onNavReady) {
-      onNavReady((path, search = '') => ctx.requestNavigation('push', { path, search }))
+      onNavReady((path, search = '', options) => ctx.requestNavigation('push', { path, search }, options))
     }
   }, [ctx, onNavReady])
   return (
@@ -245,7 +247,7 @@ describe('EmbeddedWorkbench protocol and instance lifecycle', () => {
 
   it('tracks dirty state, guardRevision changes on close, and rejects invalid navigation targets', async () => {
     const spy = createHostSpy()
-    let requestNavFn: ((path: string, search?: string) => BridgeResult) | undefined
+    let requestNavFn: ProbeNavigation | undefined
 
     const { rerender } = render(
       <EmbeddedWorkbench host={spy.host} status="ready" pages={pagesFixture}>
@@ -308,15 +310,25 @@ describe('EmbeddedWorkbench protocol and instance lifecycle', () => {
     expect(requestNavFn?.('/publish-tasks', '?q=%252e%252e')).toEqual({ ok: false, code: 'INVALID_INPUT' })
     expect(spy.navRequests).toHaveLength(0)
 
+    expect(requestNavFn?.('/publish-tasks', '', { title: ' ' })).toEqual({ ok: false, code: 'INVALID_INPUT' })
+    expect(spy.navRequests).toHaveLength(0)
+
     // Valid target increments requestId monotonically
     act(() => {
       expect(requestNavFn?.('/publish-tasks', '?changeId=chg-9')).toEqual({ ok: true })
+      expect(requestNavFn?.('/publish-tasks', '', { title: '发布任务 · 变更审查' })).toEqual({ ok: true })
     })
     expect(spy.navRequests).toEqual([
       {
         requestId: 1,
         mode: 'push',
         target: { path: '/publish-tasks', search: '?changeId=chg-9' },
+      },
+      {
+        requestId: 2,
+        mode: 'push',
+        target: { path: '/publish-tasks', search: '' },
+        title: '发布任务 · 变更审查',
       },
     ])
 

@@ -15,6 +15,7 @@ import {
   normalizeRouteTarget,
   validateLeaveCheck,
   validatePresentation,
+  validateRouteRequest,
   WORKBENCH_PROTOCOL_VERSION,
   type AppCatalogStatus,
   type AppPageDescriptor,
@@ -40,6 +41,7 @@ export interface EmbeddedWorkbenchContextValue {
   readonly requestNavigation: (
     mode: 'push' | 'replace',
     target: { readonly path: string; readonly search?: string },
+    options?: { readonly title?: string },
   ) => BridgeResult
 }
 
@@ -345,8 +347,8 @@ export function EmbeddedWorkbench({
     }
   }, [])
 
-  const requestNavigation = useCallback(
-    (mode: 'push' | 'replace', rawTarget: { readonly path: string; readonly search?: string }): BridgeResult => {
+  const requestNavigation = useCallback<EmbeddedWorkbenchContextValue['requestNavigation']>(
+    (mode, rawTarget, options) => {
       if (!host || !mountedRef.current || !attachedRef.current) {
         return bridgeFail('STALE_INSTANCE')
       }
@@ -354,12 +356,17 @@ export function EmbeddedWorkbench({
       if (!target) {
         return bridgeFail('INVALID_INPUT')
       }
-      requestIdRef.current += 1
-      return host.requestNavigation({
-        requestId: requestIdRef.current,
+      const request = {
+        requestId: requestIdRef.current + 1,
         mode,
         target,
-      })
+        ...(options?.title === undefined ? {} : { title: options.title }),
+      }
+      if (!validateRouteRequest(request)) {
+        return bridgeFail('INVALID_INPUT')
+      }
+      requestIdRef.current = request.requestId
+      return host.requestNavigation(request)
     },
     [host],
   )
