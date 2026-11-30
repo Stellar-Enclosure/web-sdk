@@ -91,6 +91,7 @@ interface ResourceSession {
 
 const TRANSACTION_PREFIX = 'stellar.public-oauth.v1.'
 const TRANSACTION_TTL = 5 * 60 * 1000
+const NOT_BEFORE_CLOCK_TOLERANCE_SECONDS = 5
 const CODE_MESSAGE = 'stellar.public-oauth.code.v1'
 const RS256 = 'RSASSA-PKCS1-v1_5'
 const identifier = /^[A-Za-z0-9._:-]{1,128}$/
@@ -673,7 +674,8 @@ async function verifiedClaims(jwt: string, type: string, audience: string, issue
       || typeof c.sub !== 'string' || !c.sub || c.sub.length > 255 || [...c.sub].some(char => char.charCodeAt(0) <= 0x20 || char.charCodeAt(0) === 0x7f)
       || typeof c.exp !== 'number' || !Number.isSafeInteger(c.exp) || c.exp <= now
       || typeof c.iat !== 'number' || !Number.isSafeInteger(c.iat) || c.iat < 1 || c.iat > now + 30 || c.exp <= c.iat
-      || (c.nbf !== undefined && (typeof c.nbf !== 'number' || !Number.isSafeInteger(c.nbf) || c.nbf > now))) return fail('INVALID_TOKEN')
+      || (c.nbf !== undefined && (typeof c.nbf !== 'number' || !Number.isSafeInteger(c.nbf)
+        || c.nbf > now + NOT_BEFORE_CLOCK_TOLERANCE_SECONDS || c.nbf >= c.exp))) return fail('INVALID_TOKEN')
     return c as VerifiedClaims
   } catch { return fail('INVALID_TOKEN') }
 }

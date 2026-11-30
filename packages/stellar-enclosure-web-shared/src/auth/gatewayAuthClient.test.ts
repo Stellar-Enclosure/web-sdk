@@ -161,6 +161,41 @@ describe('tenant public OAuth authorization', () => {
     expect(f.values.size).toBe(0)
   })
 
+  const skewedBrowserTime = Date.parse('2026-11-30T04:06:24.811Z')
+
+  it('accepts a small signed not-before clock difference without extending the browser credential', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(skewedBrowserTime)
+    const issuedAt = Math.floor(skewedBrowserTime / 1_000) + 1
+    const claims = { iat: issuedAt, nbf: issuedAt, exp: issuedAt + 300 }
+    const f = fixture([primary])
+    const address = await start(f)
+    callbackTokens(f, await tokens(primary, address.searchParams.get('nonce')!, claims, claims))
+
+    await expect(f.client.completeRedirect(redirect(address))).resolves.toMatchObject({
+      identity: { accessExpiresAt: skewedBrowserTime + 300_000 },
+    })
+    vi.setSystemTime(skewedBrowserTime + 300_000)
+    expect(() => f.client.authority().authorizationHeader()).toThrow('AUTHORIZATION_REQUIRED')
+  })
+
+  it.each([
+    ['not-before outside the tolerance', { iat: 1, nbf: 6, exp: 301 }],
+    ['expiration at the current second', { iat: -300, nbf: -300, exp: 0 }],
+    ['not-before at expiration', { iat: 1, nbf: 3, exp: 3 }],
+  ])('rejects signed credentials with %s', async (_name, offsets) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(skewedBrowserTime)
+    const now = Math.floor(skewedBrowserTime / 1_000)
+    const claims = { iat: now + offsets.iat, nbf: now + offsets.nbf, exp: now + offsets.exp }
+    const f = fixture([primary])
+    const address = await start(f)
+    callbackTokens(f, await tokens(primary, address.searchParams.get('nonce')!, {}, claims))
+
+    await expect(f.client.completeRedirect(redirect(address))).rejects.toMatchObject({ code: 'INVALID_TOKEN' })
+    expect(f.client.identity()).toBeUndefined()
+  })
+
   it('accepts a user-approved subset without requiring unapproved optional scopes', async () => {
     const reg = { ...primary, scopes: ['openid', 'profile', 'knowledge:read'] }
     const f = fixture([reg])
