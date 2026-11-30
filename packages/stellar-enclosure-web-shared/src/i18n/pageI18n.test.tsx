@@ -1,9 +1,12 @@
+// @vitest-environment-options {"url": "https://locale.example/"}
+import { webcrypto } from 'node:crypto'
 import { render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18next from 'i18next'
 import { AuthRequestContext } from '../auth/authRequestContext'
 import { permissionBinding } from '../test/permissionFixtures'
 import { createPageI18nLoader, type PageI18nBundle, type PageI18nIdentity, type PageI18nQuery } from './pageI18n'
+import { clearPageI18nSessionCache } from './pageI18nSessionCache'
 
 const query: PageI18nQuery = { bizCode: 'trade', namespaceCode: 'main', env: 'test', appCode: 'orders', catalogScopeId: '500', catalogActivationVersion: '7', pageCode: 'order.list', locale: 'en-US' }
 const identity = (overrides: Partial<PageI18nIdentity> = {}): PageI18nIdentity => ({ ...permissionBinding(), snapshotExpiresAt: new Date(Date.now() + 60_000).toISOString(), ...overrides })
@@ -14,7 +17,13 @@ const bundle = (messages: Record<string, string>, overrides: Partial<PageI18nBun
 })
 const deferred = <T,>() => { let resolve!: (value: T) => void; let reject!: (error: unknown) => void
   const promise = new Promise<T>((done, failed) => { resolve = done; reject = failed }); return { promise, resolve, reject } }
-afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
+const storedBundles = () => Array.from({ length: sessionStorage.length }, (_, index) => sessionStorage.key(index)!)
+  .filter(key => /^stellar:page-i18n:v1:[a-f0-9]{64}$/.test(key))
+beforeEach(() => { vi.stubGlobal('crypto', webcrypto) })
+afterEach(() => {
+  vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals()
+  sessionStorage.clear()
+})
 
 describe('version-bound page i18n', () => {
   it('caches only the bound view and replaces messages on a translation-only publication', async () => {
@@ -41,16 +50,37 @@ describe('version-bound page i18n', () => {
     const loader = createPageI18nLoader({ fetchBundle, requestContext: new AuthRequestContext() })
     loader.setIdentity(identity())
     const first = loader.load(query).catch(error => error)
-    await Promise.resolve()
+    await vi.waitFor(() => expect(fetchBundle).toHaveBeenCalledTimes(1))
     const replacement = loader.load(query, { refresh: true })
     const concurrent = loader.load(query)
-    await Promise.resolve()
     old.reject({ status: 401 })
     expect(await first).toMatchObject({ name: 'AbortError' })
     current.resolve(bundle({ title: 'Published' }, { version: 'v2' }))
     expect((await replacement).t('title')).toBe('Published')
     expect((await concurrent).t('title')).toBe('Published')
     expect(fetchBundle).toHaveBeenCalledTimes(2)
+    loader.dispose()
+  })
+
+  it('cancels only the caller that leaves a shared bundle load', async () => {
+    const response = deferred<PageI18nBundle>()
+    const started = deferred<AbortSignal>()
+    const fetchBundle = vi.fn((_query: PageI18nQuery, { signal }: { signal: AbortSignal }) => {
+      started.resolve(signal)
+      return response.promise
+    })
+    const loader = createPageI18nLoader({ fetchBundle, requestContext: new AuthRequestContext() })
+    loader.setIdentity(identity())
+    const consumer = new AbortController()
+    const abandoned = loader.load(query, { signal: consumer.signal }).catch(error => error)
+    const remaining = loader.load(query)
+    const transportSignal = await started.promise
+    consumer.abort()
+    expect(await abandoned).toMatchObject({ name: 'AbortError' })
+    expect(transportSignal.aborted).toBe(false)
+    response.resolve(bundle({ title: 'Shared' }))
+    expect((await remaining).t('title')).toBe('Shared')
+    expect(fetchBundle).toHaveBeenCalledTimes(1)
     loader.dispose()
   })
 
@@ -64,11 +94,13 @@ describe('version-bound page i18n', () => {
     loader.setIdentity(identity({ snapshotExpiresAt: new Date(Date.now() + 120_000).toISOString() }))
     expect(shown.t('title')).toBe('Alice')
     const old = loader.load(query, { refresh: true }).catch(error => error)
-    await Promise.resolve()
+    await vi.waitFor(() => expect(fetchBundle).toHaveBeenCalledTimes(2))
     requestContext.invalidate()
     expect(shown.t('title')).toBe('title')
+    expect(sessionStorage.length).toBe(0)
     delayed.resolve(bundle({ title: 'Late Alice' }))
     expect(await old).toMatchObject({ name: 'AbortError' })
+    expect(sessionStorage.length).toBe(0)
     await expect(loader.load(query)).rejects.toMatchObject({ name: 'AbortError' })
     expect(() => loader.setIdentity(identity())).toThrow('invalid or expired')
     loader.dispose()
@@ -77,13 +109,18 @@ describe('version-bound page i18n', () => {
   it('retains live resources and pending loads through an early renewal of the same permission context', async () => {
     vi.useFakeTimers()
     const chinese = deferred<PageI18nBundle>()
-    const fetchBundle = vi.fn().mockResolvedValueOnce(bundle({ title: 'Orders' })).mockReturnValueOnce(chinese.promise)
+    const started = deferred<void>()
+    const fetchBundle = vi.fn().mockResolvedValueOnce(bundle({ title: 'Orders' })).mockImplementationOnce(() => {
+      started.resolve()
+      return chinese.promise
+    })
     const loader = createPageI18nLoader({ fetchBundle, requestContext: new AuthRequestContext() })
     loader.setIdentity(identity({ snapshotExpiresAt: new Date(Date.now() + 1000).toISOString() }))
     const english = await loader.load(query)
     const chineseQuery = { ...query, locale: 'zh-CN' }
     const loadingChinese = loader.load(chineseQuery)
     void loadingChinese.catch(() => undefined)
+    await started.promise
     await vi.advanceTimersByTimeAsync(500)
 
     loader.setIdentity(identity({ snapshotExpiresAt: new Date(Date.now() + 2000).toISOString() }))
@@ -152,8 +189,12 @@ describe('version-bound page i18n', () => {
     const loader = createPageI18nLoader({ fetchBundle, requestContext: new AuthRequestContext() })
     loader.setIdentity(identity())
     const previous = await loader.load(query)
-    await expect(loader.load(query, { refresh: true, fallbackMessages: { title: 'Code default' } })).rejects.toMatchObject({ status })
+    expect(storedBundles()).toHaveLength(1)
+    const refresh = loader.load(query, { refresh: true, fallbackMessages: { title: 'Code default' } })
+    const shared = loader.load(query)
+    await Promise.all([expect(refresh).rejects.toMatchObject({ status }), expect(shared).rejects.toMatchObject({ status })])
     expect(previous.t('title')).toBe('title')
+    expect(sessionStorage.length).toBe(0)
     loader.dispose()
   })
 
@@ -213,5 +254,158 @@ describe('version-bound page i18n', () => {
     expect(page.t('nesting')).toContain('$t(')
     expect(i18next.t('title', { ns: 'common' })).toBe('Global')
     loader.dispose()
+  })
+})
+
+describe('page bundle session cache', () => {
+  const start = (fetchBundle: () => Promise<PageI18nBundle>, binding = identity(), requestContext = new AuthRequestContext(), cacheTtlMs?: number) => {
+    const loader = createPageI18nLoader({ fetchBundle, requestContext, cacheTtlMs })
+    loader.setIdentity({ ...binding, requestEpoch: requestContext.epoch })
+    return loader
+  }
+
+  it('reuses validated text on reload under a new local epoch without storing authorization facts', async () => {
+    const binding = identity({ subject: 'private-subject' })
+    const response = { ...bundle({ title: 'Orders' }), accessToken: 'secret-token', permissionCodes: ['order:read'] }
+    const first = start(async () => response, binding)
+    await first.load(query)
+    first.dispose()
+
+    expect(storedBundles()).toHaveLength(1)
+    const [key] = storedBundles()
+    expect(key).toMatch(/^stellar:page-i18n:v1:[a-f0-9]{64}$/)
+    const stored = sessionStorage.getItem(key)!
+    expect(stored).toContain('Orders')
+    for (const privateValue of [binding.subject, binding.issuer, 'rootRoleIds', 'permissionCodes', 'secret-token']) {
+      expect(stored).not.toContain(privateValue)
+    }
+    const fetchBundle = vi.fn().mockRejectedValue(new Error('Unexpected request'))
+    const context = new AuthRequestContext()
+    context.invalidate()
+    const next = createPageI18nLoader({ fetchBundle, requestContext: context })
+    await expect(next.load(query)).rejects.toMatchObject({ name: 'AbortError' })
+    next.setIdentity({ ...binding, requestEpoch: context.epoch })
+    const cached = await next.load(query)
+    expect(cached.source).toBe('cache')
+    expect(cached.t('title')).toBe('Orders')
+    expect(fetchBundle).not.toHaveBeenCalled()
+    next.dispose()
+  })
+
+  it.each([[500, 500], [60_000, 120_000]])('re-reads a published override when the session deadline is %s ms', async (expiresIn, authorizationLifetime) => {
+    vi.useFakeTimers()
+    const now = Date.now()
+    const binding = identity({ snapshotExpiresAt: new Date(now + authorizationLifetime).toISOString() })
+    const first = start(async () => bundle({ title: 'Old publication' }), binding, undefined, 120_000)
+    await first.load(query)
+    first.dispose()
+
+    vi.setSystemTime(now + expiresIn)
+    const next = start(async () => bundle({ title: 'New publication' }, { version: 'v2', publishedOverrideRevisions: { 'order.list': '2' } }))
+    const current = await next.load(query)
+    expect(current.source).toBe('remote')
+    expect(current.t('title')).toBe('New publication')
+    next.dispose()
+  })
+
+  it.each([
+    ['issuer', identity({ issuer: 'https://idp.example/alternate' })],
+    ['subject', identity({ subject: 'bob' })],
+    ['tenant', identity({ catalogScope: { ...permissionBinding().catalogScope, tenantId: '1002' } })],
+    ['policy version', identity({ policyVersion: '14' })],
+    ['authorization version', identity({ authVersion: '12' })],
+    ['roles', identity({ activeRoleContext: { applicationCode: 'orders', rootRoleIds: ['20'], effectiveRoleIds: ['20', '23'] } })],
+    ['catalog scope', identity({ catalogScope: { ...permissionBinding().catalogScope, catalogScopeId: '501' } })],
+    ['activation version', identity({ catalogVersion: '8' })],
+  ] as const)('never reuses a stored bundle after a change of %s', async (_change, changed) => {
+    const first = start(async () => bundle({ title: 'Private' }))
+    await first.load(query)
+    first.dispose()
+    expect(storedBundles()).toHaveLength(1)
+
+    const response = bundle({ title: 'Current' }, { catalogScope: changed.catalogScope, catalogActivationVersion: changed.catalogVersion })
+    const next = start(async () => response, changed)
+    const current = await next.load({ ...query, catalogScopeId: changed.catalogScope.catalogScopeId, catalogActivationVersion: changed.catalogVersion })
+    expect(current.source).toBe('remote')
+    expect(current.t('title')).toBe('Current')
+    next.dispose()
+  })
+
+  it.each([
+    ['locale', { locale: 'zh-CN' }],
+    ['scope', { catalogScope: { ...permissionBinding().catalogScope, tenantId: '1002' } }],
+    ['diagnostics', { diagnostics: [{ pageCode: 'common', key: 'hint', reason: 12 }] }],
+    ['unsafe message keys', { messages: { 'constructor.prototype': 'rejected' } }],
+  ] as const)('ignores invalid stored %s and reads the remote bundle', async (_change, changed) => {
+    const first = start(async () => bundle({ title: 'Original' }))
+    await first.load(query)
+    first.dispose()
+    const [key] = storedBundles()
+    const saved = JSON.parse(sessionStorage.getItem(key)!)
+    sessionStorage.setItem(key, JSON.stringify({ ...saved, bundle: { ...saved.bundle, ...changed } }))
+
+    const next = start(async () => bundle({ title: 'Authoritative' }))
+    const current = await next.load(query)
+    expect(current.source).toBe('remote')
+    expect(current.t('title')).toBe('Authoritative')
+    next.dispose()
+  })
+
+  it('lets an explicit remote refresh replace a restored bundle even at the same version', async () => {
+    const first = start(async () => bundle({ title: 'Restored' }))
+    await first.load(query)
+    first.dispose()
+    const next = start(async () => bundle({ title: 'Authoritative' }))
+    expect((await next.load(query)).source).toBe('cache')
+    expect((await next.load(query, { refresh: true })).t('title')).toBe('Authoritative')
+    next.dispose()
+  })
+
+  it('keeps successful in-memory data when browser storage quota is exhausted', async () => {
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Quota', 'QuotaExceededError') })
+    const fetchBundle = vi.fn().mockResolvedValue(bundle({ title: 'Current' }))
+    const loader = start(fetchBundle)
+    expect((await loader.load(query)).t('title')).toBe('Current')
+    expect((await loader.load(query)).source).toBe('cache')
+    expect(fetchBundle).toHaveBeenCalledTimes(1)
+    loader.dispose()
+  })
+
+  it('never writes an oversized bundle to browser storage', async () => {
+    const messages = { title: 'a'.repeat(81 * 1024) }
+    const loader = start(async () => bundle(messages))
+    expect((await loader.load(query)).messages).toEqual(messages)
+    expect(storedBundles()).toHaveLength(0)
+    loader.dispose()
+  })
+
+  it('does not recreate browser cache from a response in flight during an origin logout', async () => {
+    const response = deferred<PageI18nBundle>()
+    const started = deferred<void>()
+    const loader = start(() => {
+      started.resolve()
+      return response.promise
+    })
+    const loading = loader.load(query)
+    await started.promise
+    clearPageI18nSessionCache()
+    response.resolve(bundle({ title: 'Late page bundle' }))
+    await loading
+    expect(sessionStorage.length).toBe(0)
+    loader.dispose()
+  })
+
+  it('clears only session translation entries, including after the loader has been disposed', async () => {
+    sessionStorage.setItem('preference', 'zh-CN')
+    localStorage.setItem('preference', 'en-US')
+    const loader = start(async () => bundle({ title: 'Private' }))
+    await loader.load(query)
+    loader.dispose()
+    expect(storedBundles()).toHaveLength(1)
+    clearPageI18nSessionCache()
+    expect(sessionStorage.length).toBe(1)
+    expect(sessionStorage.getItem('preference')).toBe('zh-CN')
+    expect(localStorage.getItem('preference')).toBe('en-US')
+    localStorage.removeItem('preference')
   })
 })

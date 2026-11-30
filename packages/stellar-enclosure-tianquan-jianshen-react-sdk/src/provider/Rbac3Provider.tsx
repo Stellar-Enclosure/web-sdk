@@ -3,7 +3,7 @@ import type { AuthRequestContext } from '@stellar-enclosure/stellar-enclosure-we
 import { catalogScopeKey, copyPermissionSnapshot, isPermissionSnapshotContext, isSnapshotCurrent,
   permissionBindingKey, snapshotContext, snapshotExpiry, type ResourceDefinition, type ResourceReference } from '@stellar-enclosure/stellar-enclosure-web-shared/permissions'
 import { Rbac3RequestError } from '../errors'
-import type { Rbac3Client, ReplaceActiveRolesRequest, ReplaceActiveRolesResult, PermissionSnapshotContext, PermissionSnapshot, BackendFieldCatalog } from '../types'
+import type { Rbac3AboutView, Rbac3Client, ReplaceActiveRolesRequest, ReplaceActiveRolesResult, PermissionSnapshotContext, PermissionSnapshot, BackendFieldCatalog } from '../types'
 import { FrontendResourceRegistry } from '../registry/FrontendResourceRegistry'
 import { initialRbac3MachineState, type Rbac3MachineState, transitionRbac3State } from './rbac3StateMachine'
 
@@ -14,6 +14,10 @@ export interface Rbac3AuthorizationContextValue extends Rbac3MachineState {
   readonly retry: () => Promise<void>
 }
 export const Rbac3AuthorizationContext = createContext<Rbac3AuthorizationContextValue | null>(null)
+export interface Rbac3InitialAuthorization {
+  readonly snapshot: PermissionSnapshot
+  readonly about: PromiseSettledResult<Rbac3AboutView>
+}
 export interface Rbac3ProviderProps extends PropsWithChildren {
   readonly client: Rbac3Client
   readonly binding: PermissionSnapshotContext | null
@@ -23,6 +27,8 @@ export interface Rbac3ProviderProps extends PropsWithChildren {
   readonly resourceReferences?: readonly ResourceReference[]
   readonly onContextChange?: (context: PermissionSnapshotContext, snapshot: PermissionSnapshot) => void
   readonly autoInitialize?: boolean
+  /** Results already read by the host while establishing this mounting binding. */
+  readonly initialAuthorization?: Rbac3InitialAuthorization
 }
 
 const NO_RESOURCES: readonly ResourceDefinition[] = []
@@ -32,12 +38,13 @@ const RENEW_RETRY_WINDOW_MS = 30_000
 const MAX_RENEW_RETRIES = 5
 
 export const Rbac3Provider = ({ client, binding: suppliedBinding, requestContext, fieldCatalog = null, resources = NO_RESOURCES, resourceReferences = NO_REFERENCES, onContextChange,
-  autoInitialize = true, children }: Rbac3ProviderProps) => {
+  autoInitialize = true, initialAuthorization, children }: Rbac3ProviderProps) => {
   const inputKey = isPermissionSnapshotContext(suppliedBinding) ? permissionBindingKey(suppliedBinding) : null
   // Inline host props with the same verified facts must not repeatedly cancel a slow renewal.
   const binding = useMemo(() => suppliedBinding, [inputKey, suppliedBinding?.requestEpoch])
   const resourceRegistry = useMemo(() => new FrontendResourceRegistry(resources, resourceReferences), [resources, resourceReferences])
   const [state, dispatch] = useReducer(transitionRbac3State, initialRbac3MachineState)
+  const initialRead = useRef(initialAuthorization && {value: initialAuthorization, client, requestContext, epoch: suppliedBinding?.requestEpoch})
   const epoch = useSyncExternalStore(requestContext.subscribe, () => requestContext.epoch, () => requestContext.epoch)
   const sequence = useRef(0)
   const pending = useRef<AbortController | null>(null)
@@ -74,7 +81,7 @@ export const Rbac3Provider = ({ client, binding: suppliedBinding, requestContext
     attempt.assertCurrent()
     dispatch({ type: 'ACTIVATION_REQUIRED', candidates, activeRoles })
   }, [client])
-  const initialize = useCallback(async () => {
+  const initialize = useCallback(async (fromMount = false) => {
     if (!binding || !inputKey || binding.requestEpoch !== requestContext.epoch) {
       pending.current?.abort(); sequence.current += 1
       dispatch({ type: 'AUTHENTICATION_REQUIRED' }); return
@@ -84,9 +91,19 @@ export const Rbac3Provider = ({ client, binding: suppliedBinding, requestContext
     const attempt = begin()
     dispatch({ type: 'INITIALIZE', inputBindingKey: inputKey, requestEpoch: expected.requestEpoch })
     try {
-      const [about, response] = await Promise.all([client.getAbout(attempt.signal), client.getPermissionSnapshot(attempt.signal)])
+      const initial = initialRead.current
+      const reuse = fromMount && initial && initial.client === client && initial.requestContext === requestContext
+        && initial.epoch === expected.requestEpoch && isSnapshotCurrent(initial.value.snapshot, expected)
+      const [about, response] = reuse
+        // Let the mounting effect be superseded before consuming the one-use seed, including Strict Mode replay.
+        ? await Promise.all([initial.value.about.status === 'fulfilled'
+          ? initial.value.about.value : Promise.reject(initial.value.about.reason), initial.value.snapshot])
+        : await Promise.all([client.getAbout(attempt.signal), client.getPermissionSnapshot(attempt.signal)])
       attempt.assertCurrent()
-      if (!isSnapshotCurrent(response, expected) || about.user.subject !== expected.subject || about.user.tenantId !== expected.catalogScope.tenantId) {
+      initialRead.current = undefined
+      if (!isSnapshotCurrent(response, expected) || about.user.subject !== expected.subject || about.user.tenantId !== expected.catalogScope.tenantId
+        || (reuse && (!Number.isSafeInteger(about.authVersion) || String(about.authVersion) !== expected.authVersion
+          || !Number.isSafeInteger(about.policyVersion) || String(about.policyVersion) !== expected.policyVersion))) {
         throw new Rbac3RequestError({ status: 409, code: 'INVALID_RESPONSE', message: 'Permission snapshot context changed', retryable: true })
       }
       const snapshot = copyPermissionSnapshot(response)
@@ -100,6 +117,7 @@ export const Rbac3Provider = ({ client, binding: suppliedBinding, requestContext
     } catch (error) {
       try {
         attempt.assertCurrent()
+        initialRead.current = undefined
         if (classifyError(error).code === 'ROLE_ACTIVATION_REQUIRED') await loadActivation(attempt)
         else failure(error)
       } catch (currentError) { failure(currentError) }
@@ -176,7 +194,7 @@ export const Rbac3Provider = ({ client, binding: suppliedBinding, requestContext
     if (autoInitialize) {
       // A host acknowledging the SDK's verified renewal is not a new login or a reason to clear its component tree.
       if (acceptedEcho) latestBinding.current = { inputKey, binding: established.binding! }
-      else void initialize()
+      else void initialize(true)
     }
   }, [autoInitialize, initialize, epoch])
   useEffect(() => {
@@ -243,7 +261,7 @@ export const Rbac3Provider = ({ client, binding: suppliedBinding, requestContext
     errorCode: !snapshotCurrent ? 'PERMISSION_SNAPSHOT_EXPIRED' : state.errorCode,
     about: contextMatches ? state.about : null, snapshot: contextMatches ? state.snapshot : null,
     binding: contextMatches ? state.binding : null, candidates: contextMatches ? state.candidates : null,
-    activeRoles: contextMatches ? state.activeRoles : null, fieldCatalog, resourceRegistry, replaceActiveRoles, retry: initialize,
+    activeRoles: contextMatches ? state.activeRoles : null, fieldCatalog, resourceRegistry, replaceActiveRoles, retry: () => initialize(),
   }), [state, contextMatches, snapshotCurrent, fieldCatalog, resourceRegistry, replaceActiveRoles, initialize])
   return <Rbac3AuthorizationContext.Provider value={value}>{children}</Rbac3AuthorizationContext.Provider>
 }

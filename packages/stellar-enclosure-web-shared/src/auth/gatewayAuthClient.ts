@@ -1,4 +1,5 @@
 import { createHttpClient, type ResourceRequestAuthority } from '../api/httpClient'
+import { clearPageI18nSessionCache } from '../i18n/pageI18nSessionCache'
 import { AuthRequestContext, normalizeApiBase } from './authRequestContext'
 
 export interface PublicOAuthRegistration {
@@ -122,10 +123,12 @@ export const createPublicOAuthClient = (options: PublicOAuthClientOptions): Publ
   }
   const invalidate = (session: ResourceSession) => {
     clearToken(session)
+    clearPageI18nSessionCache()
     session.context.invalidate()
   }
   const clear = () => {
     for (const session of sessions.values()) clearToken(session)
+    clearPageI18nSessionCache()
     for (const session of sessions.values()) session.context.invalidate()
     for (const id of sessions.keys()) storage().removeItem(TRANSACTION_PREFIX + id)
   }

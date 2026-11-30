@@ -34,6 +34,7 @@ export {
   type PageI18nLoadOptions,
   type PageI18nLoader,
 } from './i18n/pageI18n'
+export { clearPageI18nSessionCache } from './i18n/pageI18nSessionCache'
 
 // Components
 export { PageHeader, type PageHeaderProps } from './components/PageHeader'

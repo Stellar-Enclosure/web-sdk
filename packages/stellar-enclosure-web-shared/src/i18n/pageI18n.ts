@@ -2,6 +2,9 @@ import { createInstance } from 'i18next'
 import type { AuthRequestContext } from '../auth/authRequestContext'
 import { catalogScopeKey, copyPermissionBinding, isCatalogScope, isPermissionSnapshotContext, permissionContextKey, snapshotExpiry, type CatalogScope, type PermissionSnapshotContext } from '../permissions/permissionSnapshot'
 import { canonicalJdk25Locale, isCanonicalJdk25Locale } from './jdk25Locale'
+import { clearPageI18nSessionCache, maxSessionBundleAgeMs, readSessionBundle, removeSessionBundle, sessionBundleAddress, writeSessionBundle } from './pageI18nSessionCache'
+
+const maxBundleAgeMs = 5 * 60_000
 
 export interface PageI18nQuery {
   readonly bizCode: string
@@ -47,6 +50,8 @@ export interface PageI18nLoaderOptions {
 export interface PageI18nLoadOptions {
   readonly refresh?: boolean
   readonly fallbackMessages?: Readonly<Record<string, string>>
+  /** Cancels this caller's wait without aborting a shared bundle request. */
+  readonly signal?: AbortSignal
 }
 
 export interface PageI18nLoader {
@@ -59,22 +64,18 @@ export interface PageI18nLoader {
 
 interface CachedBundle {
   readonly bundle: PageI18nBundle
-  readonly namespace: string
   readonly loadedAt: number
+  readonly verifiedResponse: boolean
+}
+
+interface LoadedBundle {
+  readonly bundle: PageI18nBundle
+  readonly source: 'cache' | 'remote'
 }
 
 interface PendingBundle {
   readonly controller: AbortController
-  readonly promise: Promise<CachedBundle>
-}
-
-const copyMessages = (messages: Readonly<Record<string, string>>): Readonly<Record<string, string>> => {
-  if (!messages || typeof messages !== 'object' || Array.isArray(messages)
-    || Object.entries(messages).some(([key, value]) => typeof value !== 'string'
-      || !/^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/.test(key) || key.split('.').some(part => ['__proto__', 'constructor', 'prototype'].includes(part)))) {
-    throw new Error('Page i18n messages must be a flat string map')
-  }
-  return Object.freeze({ ...messages })
+  readonly promise: Promise<LoadedBundle>
 }
 
 /** Loads published page bundles without changing the application's global i18next instance. */
@@ -135,6 +136,11 @@ export const createPageI18nLoader = (options: PageI18nLoaderOptions): PageI18nLo
     namespaces.clear()
   }
 
+  const forget = (): void => {
+    clear()
+    clearPageI18nSessionCache()
+  }
+
   const install = (namespace: string, locale: string, messages: Readonly<Record<string, string>>): void => {
     // Replacement is intentional: merging would retain keys removed by a later publication.
     i18n.removeResourceBundle(locale, namespace)
@@ -163,6 +169,8 @@ export const createPageI18nLoader = (options: PageI18nLoaderOptions): PageI18nLo
   })
 
   const load: PageI18nLoader['load'] = async (query, loadOptions = {}) => {
+    const { signal, refresh } = loadOptions
+    signal?.throwIfAborted()
     const expectedGeneration = generation
     assertActive(expectedGeneration)
     const owner = identity
@@ -184,46 +192,64 @@ export const createPageI18nLoader = (options: PageI18nLoaderOptions): PageI18nLo
     const namespace = namespaces.get(scopeKey) ?? `page-${++namespaceSequence}`
     namespaces.set(scopeKey, namespace)
     const cached = cache.get(cacheKey)
-    if (!loadOptions.refresh && cached && Date.now() - cached.loadedAt < cacheTtlMs) {
+    let request = pending.get(cacheKey)
+    if (!refresh && !request && cached && isFresh(cached, Math.min(cacheTtlMs, maxBundleAgeMs))) {
       return result(cached.bundle, namespace, 'cache', expectedGeneration)
     }
 
-    let request = pending.get(cacheKey)
-    if (loadOptions.refresh && request) {
+    if (refresh && request) {
       request.controller.abort()
       request = undefined
     }
     if (!request) {
       const controller = new AbortController()
       latestRequests.set(cacheKey, controller)
-      const promise = (async (): Promise<CachedBundle> => {
+      const cacheAddress = cacheTtlMs > 0 ? sessionBundleAddress(owner, query.pageCode, locale) : undefined
+      const promise = (async (): Promise<LoadedBundle> => {
         await ready
         assertRequestActive(expectedGeneration, cacheKey, controller)
-        const bundle = await options.fetchBundle(normalizedQuery, { signal: controller.signal })
+        const address = await cacheAddress
         assertRequestActive(expectedGeneration, cacheKey, controller)
-        if (!bundle || bundle.pageCode !== query.pageCode || bundle.locale !== locale
-          || typeof bundle.version !== 'string' || !bundle.version
-          || typeof bundle.defaultLocale !== 'string'
-          || !isCanonicalJdk25Locale(bundle.defaultLocale) || !isCatalogScope(bundle.catalogScope)
-          || catalogScopeKey(bundle.catalogScope) !== catalogScopeKey(owner.catalogScope) || bundle.catalogActivationVersion !== owner.catalogVersion
-          || !versionMap(bundle.sourceVersions, /^[a-f0-9]{64}$/) || !versionMap(bundle.publishedOverrideRevisions, /^(?:0|[1-9][0-9]{0,18})$/)) {
-          throw new Error('Page i18n bundle does not match the requested page and locale')
+        if (!refresh && address) {
+          const saved = readSessionBundle(address, cacheTtlMs)
+          if (saved) {
+            try {
+              const bundle = checkedBundle(saved.bundle, normalizedQuery, owner)
+              install(namespace, locale, bundle.messages)
+              cache.set(cacheKey, { bundle, loadedAt: saved.loadedAt, verifiedResponse: false })
+              return { bundle, source: 'cache' }
+            } catch { removeSessionBundle(address) }
+          }
         }
+        const response = await options.fetchBundle(normalizedQuery, { signal: controller.signal })
+        assertRequestActive(expectedGeneration, cacheKey, controller)
+        const bundle = checkedBundle(response, normalizedQuery, owner)
         const previous = cache.get(cacheKey)
-        if (previous?.bundle.version === bundle.version && (mapKey(previous.bundle.sourceVersions) !== mapKey(bundle.sourceVersions)
+        const unchanged = previous?.verifiedResponse && previous.bundle.version === bundle.version
+        if (unchanged && (mapKey(previous.bundle.sourceVersions) !== mapKey(bundle.sourceVersions)
           || mapKey(previous.bundle.publishedOverrideRevisions) !== mapKey(bundle.publishedOverrideRevisions))) throw new Error('Page i18n version metadata is inconsistent')
-        const checkedBundle = Object.freeze({ ...bundle, catalogScope: Object.freeze({ ...bundle.catalogScope }),
-          sourceVersions: Object.freeze({ ...bundle.sourceVersions }), publishedOverrideRevisions: Object.freeze({ ...bundle.publishedOverrideRevisions }),
-          diagnostics: Object.freeze([...(bundle.diagnostics ?? [])]), messages: copyMessages(bundle.messages) })
         const entry = {
-          bundle: previous?.bundle.version === bundle.version ? previous.bundle : checkedBundle,
-          namespace,
+          bundle: unchanged ? previous.bundle : bundle,
           loadedAt: Date.now(),
+          verifiedResponse: true,
         }
-        if (previous?.bundle.version !== bundle.version) install(namespace, locale, entry.bundle.messages)
+        if (!unchanged) install(namespace, locale, entry.bundle.messages)
         cache.set(cacheKey, entry)
-        return entry
-      })().finally(() => {
+        if (address && identity) writeSessionBundle(address, entry.bundle, entry.loadedAt,
+          Math.min(entry.loadedAt + cacheTtlMs, entry.loadedAt + maxSessionBundleAgeMs, snapshotExpiry(identity.snapshotExpiresAt)))
+        return { bundle: entry.bundle, source: 'remote' }
+      })().catch(error => {
+        assertRequestActive(expectedGeneration, cacheKey, controller)
+        if (invalidatesCache(error)) {
+          forget()
+          if (error.status !== 403) {
+            clearTimeout(identityTimer)
+            identity = null
+            identityKey = null
+          }
+        }
+        throw error
+      }).finally(() => {
         if (pending.get(cacheKey)?.controller === controller) pending.delete(cacheKey)
       })
       request = { controller, promise }
@@ -231,22 +257,19 @@ export const createPageI18nLoader = (options: PageI18nLoaderOptions): PageI18nLo
     }
 
     try {
-      const entry = await request.promise
+      const entry = await waitForBundle(request.promise, signal)
+      signal?.throwIfAborted()
       assertRequestActive(expectedGeneration, cacheKey, request.controller)
-      return result(entry.bundle, namespace, 'remote', expectedGeneration)
+      return result(entry.bundle, namespace, entry.source, expectedGeneration)
     } catch (error) {
-      assertRequestActive(expectedGeneration, cacheKey, request.controller)
-      const status = typeof error === 'object' && error !== null && 'status' in error ? error.status : undefined
-      if (status === 401 || status === 403 || status === 409) {
-        clear(); clearTimeout(identityTimer)
-        if (status !== 403) { identity = null; identityKey = null }
-        throw error
-      }
+      signal?.throwIfAborted()
+      if (invalidatesCache(error)) throw error
       assertRequestActive(expectedGeneration, cacheKey, request.controller)
       const previous = cache.get(cacheKey)
-      if (previous) return result(previous.bundle, namespace, 'stale', expectedGeneration, error)
+      if (previous && isFresh(previous, maxBundleAgeMs)) return result(previous.bundle, namespace, 'stale', expectedGeneration, error)
       if (loadOptions.fallbackMessages === undefined) throw error
       await ready
+      signal?.throwIfAborted()
       assertRequestActive(expectedGeneration, cacheKey, request.controller)
       const messages = copyMessages(loadOptions.fallbackMessages)
       install(namespace, locale, messages)
@@ -256,7 +279,7 @@ export const createPageI18nLoader = (options: PageI18nLoaderOptions): PageI18nLo
     }
   }
 
-  const unsubscribe = options.requestContext.subscribe(() => { clear(); clearTimeout(identityTimer); identity = null; identityKey = null })
+  const unsubscribe = options.requestContext.subscribe(() => { forget(); clearTimeout(identityTimer); identity = null; identityKey = null })
 
   return {
     setIdentity: (nextIdentity) => {
@@ -267,23 +290,78 @@ export const createPageI18nLoader = (options: PageI18nLoaderOptions): PageI18nLo
       const nextKey = nextIdentity === null ? null : permissionContextKey(nextIdentity)
       if (identityKey === nextKey && identity?.snapshotExpiresAt === nextIdentity?.snapshotExpiresAt) return
       // An expired context must discard its resources even if its timer has not fired yet.
-      if (identityKey !== nextKey || (identity !== null && snapshotExpiry(identity.snapshotExpiresAt) <= now)) clear()
+      if (identity !== null && (identityKey !== nextKey || snapshotExpiry(identity.snapshotExpiresAt) <= now)) forget()
+      else if (identity && nextIdentity && snapshotExpiry(nextIdentity.snapshotExpiresAt) < snapshotExpiry(identity.snapshotExpiresAt)) {
+        clearPageI18nSessionCache()
+      }
       clearTimeout(identityTimer)
       identityKey = nextKey
       identity = nextIdentity === null ? null : Object.freeze({ ...copyPermissionBinding(nextIdentity),
         requestEpoch: nextIdentity.requestEpoch, snapshotExpiresAt: nextIdentity.snapshotExpiresAt })
       if (identity !== null) identityTimer = setTimeout(() => {
-        clear(); identity = null; identityKey = null
+        forget(); identity = null; identityKey = null
       }, Math.max(1, Math.min(snapshotExpiry(identity.snapshotExpiresAt) - Date.now(), 2_147_483_647)))
     },
     load,
-    clear,
+    clear: forget,
     dispose: () => {
       clear(); clearTimeout(identityTimer); unsubscribe()
       identity = null; identityKey = null
       disposed = true
     },
   }
+}
+
+const isFresh = (entry: CachedBundle, ttlMs: number): boolean => {
+  const age = Date.now() - entry.loadedAt
+  return age >= 0 && age < ttlMs
+}
+
+const invalidatesCache = (error: unknown): error is { readonly status: 401 | 403 | 409 } =>
+  record(error) && (error.status === 401 || error.status === 403 || error.status === 409)
+
+const waitForBundle = <T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> => {
+  if (!signal) return promise
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason)
+    signal.addEventListener('abort', abort, { once: true })
+    void promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
+    if (signal.aborted) abort()
+  })
+}
+
+const record = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value)
+
+const copyMessages = (messages: unknown): Readonly<Record<string, string>> => {
+  if (!record(messages) || Object.entries(messages).some(([key, value]) => typeof value !== 'string'
+    || !/^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/.test(key) || key.split('.').some(part => ['__proto__', 'constructor', 'prototype'].includes(part)))) {
+    throw new Error('Page i18n messages must be a flat string map')
+  }
+  return Object.freeze({ ...messages }) as Readonly<Record<string, string>>
+}
+
+const checkedBundle = (value: unknown, query: PageI18nQuery, owner: PageI18nIdentity): PageI18nBundle => {
+  if (!record(value) || value.pageCode !== query.pageCode || value.locale !== query.locale
+    || typeof value.version !== 'string' || !value.version
+    || typeof value.defaultLocale !== 'string' || !isCanonicalJdk25Locale(value.defaultLocale) || !isCatalogScope(value.catalogScope)
+    || catalogScopeKey(value.catalogScope) !== catalogScopeKey(owner.catalogScope) || value.catalogActivationVersion !== owner.catalogVersion
+    || !versionMap(value.sourceVersions, /^[a-f0-9]{64}$/) || !versionMap(value.publishedOverrideRevisions, /^(?:0|[1-9][0-9]{0,18})$/)
+    || (value.diagnostics !== undefined && !Array.isArray(value.diagnostics))) {
+    throw new Error('Page i18n bundle does not match the requested page and locale')
+  }
+  const { catalogScopeId, tenantId, businessCode, namespaceCode, environment, applicationCode } = value.catalogScope
+  const diagnostics = (value.diagnostics ?? []).map((item: unknown) => {
+    if (!record(item) || typeof item.pageCode !== 'string' || typeof item.key !== 'string' || typeof item.reason !== 'string') {
+      throw new Error('Page i18n bundle diagnostics are invalid')
+    }
+    return Object.freeze({ pageCode: item.pageCode, key: item.key, reason: item.reason })
+  })
+  return Object.freeze({ pageCode: query.pageCode, locale: query.locale, defaultLocale: value.defaultLocale, version: value.version,
+    catalogScope: Object.freeze({ catalogScopeId, tenantId, businessCode, namespaceCode, environment, applicationCode }),
+    catalogActivationVersion: owner.catalogVersion, sourceVersions: Object.freeze({ ...value.sourceVersions }),
+    publishedOverrideRevisions: Object.freeze({ ...value.publishedOverrideRevisions }),
+    diagnostics: Object.freeze(diagnostics), messages: copyMessages(value.messages) })
 }
 
 const versionMap = (value: unknown, pattern: RegExp): value is Readonly<Record<string, string>> =>
