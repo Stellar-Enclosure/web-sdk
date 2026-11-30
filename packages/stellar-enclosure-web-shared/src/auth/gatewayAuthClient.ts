@@ -285,27 +285,35 @@ export const createPublicOAuthClient = (options: PublicOAuthClientOptions): Publ
   }
 
   function authorizeInFrame(session: ResourceSession, signal?: AbortSignal, expectedSubject?: string): Promise<PublicOAuthIdentity> {
-    const capture = session.context.capture(signal)
-    const { registration } = session
     const subject = expectedSubject ?? session.token?.identity.subject
-    const checkSubject = (identity: PublicOAuthIdentity) => {
-      capture.assertCurrent()
+    const caller = session.context.capture(signal)
+    caller.signal.throwIfAborted()
+    if (!session.silentRequest) {
+      // The resource session owns renewal. Cancelling a view or request only stops its own wait.
+      const flight = session.context.capture()
+      const { registration } = session
+      const request = (async () => {
+        if (!allowed(session)) return fail('AUTHORIZATION_REQUIRED')
+        const tx = createTransaction(registration, registration.popupRedirectUri ?? registration.redirectUri, '/')
+        const url = await authorizationUrl(registration, tx, 'none')
+        flight.assertCurrent()
+        const code = await receiveFrameCode(url, registration.issuer, tx, flight.signal, timeout)
+        return (await exchange(session, tx, code, flight.signal, { expected: subject })).identity
+      })()
+      session.silentRequest = request
+      const release = () => { if (session.silentRequest === request) delete session.silentRequest }
+      void request.then(release, release)
+    }
+    const request = session.silentRequest
+    return new Promise<PublicOAuthIdentity>((resolve, reject) => {
+      const abort = () => reject(caller.signal.reason)
+      caller.signal.addEventListener('abort', abort, { once: true })
+      void request.then(resolve, reject).finally(() => caller.signal.removeEventListener('abort', abort))
+    }).then(identity => {
+      caller.assertCurrent()
       if (subject !== undefined && identity.subject !== subject) return fail('INVALID_TOKEN')
       return identity
-    }
-    if (session.silentRequest) return session.silentRequest.then(checkSubject)
-    const request = (async () => {
-      if (!allowed(session)) return fail('AUTHORIZATION_REQUIRED')
-      const tx = createTransaction(registration, registration.popupRedirectUri ?? registration.redirectUri, '/')
-      const url = await authorizationUrl(registration, tx, 'none')
-      capture.assertCurrent()
-      const code = await receiveFrameCode(url, registration.issuer, tx, capture.signal, timeout)
-      return (await exchange(session, tx, code, capture.signal, { expected: subject })).identity
-    })()
-    session.silentRequest = request
-    const release = () => { if (session.silentRequest === request) delete session.silentRequest }
-    void request.then(release, release)
-    return request
+    })
   }
 
   return {

@@ -395,12 +395,43 @@ describe('independent second resource', () => {
     vi.setSystemTime(f.client.identity()!.accessExpiresAt + 1_000)
     const authority = f.client.authority()
     const http = createHttpClient({ baseUrl: authority.apiBaseUrl, authority, fetch: f.fetch })
+    const earlierView = new AbortController()
+    const cancelled = expect(f.client.authorizeSilently(primary.id, earlierView.signal, identity.subject))
+      .rejects.toMatchObject({ name: 'AbortError' })
+    await vi.waitFor(() => expect(document.querySelectorAll('iframe')).toHaveLength(1))
+    const renewalFrame = document.querySelector('iframe')
     const request = http.request('/api/business')
+    earlierView.abort()
+    await cancelled
+    expect(document.querySelector('iframe')).toBe(renewalFrame)
     await reply(300)
     f.fetch.mockResolvedValueOnce(json({ ready: true }))
     await expect(request).resolves.toEqual({ ready: true })
     expect(f.client.authority().context.epoch).toBe(epoch)
     f.client.logout()
+  })
+
+  it('cancels every silent wait on logout and discards a token response that still arrives', async () => {
+    const f = fixture([primary])
+    const first = expect(f.client.authorizeSilently(primary.id, undefined, 'subject-123'))
+      .rejects.toMatchObject({ name: 'AbortError' })
+    const second = expect(f.client.authorizeSilently(primary.id, undefined, 'subject-123'))
+      .rejects.toMatchObject({ name: 'AbortError' })
+    await vi.waitFor(() => expect(document.querySelectorAll('iframe')).toHaveLength(1))
+    const frame = document.querySelector('iframe')!
+    const request = new URL(frame.src)
+    const response = json(await tokens(primary, request.searchParams.get('nonce')!))
+    let finish!: (value: Response) => void
+    f.fetch.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow, origin, data: {
+      type: 'stellar.public-oauth.code.v1', state: request.searchParams.get('state'), code: 'silent-code', rejected: false,
+    } }))
+    await vi.waitFor(() => expect(f.fetch).toHaveBeenCalledOnce())
+    f.client.logout()
+    finish(response)
+    await Promise.all([first, second])
+    expect(f.client.identity()).toBeUndefined()
+    expect(f.fetch).toHaveBeenCalledOnce()
   })
 
   it('clears the local Portal credential only after the CSRF-bound server logout succeeds', async () => {
