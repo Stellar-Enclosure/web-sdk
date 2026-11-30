@@ -1,6 +1,6 @@
 import { createInstance } from 'i18next'
 import type { AuthRequestContext } from '../auth/authRequestContext'
-import { catalogScopeKey, copyPermissionBinding, isCatalogScope, isPermissionSnapshotContext, permissionBindingKey, snapshotExpiry, type CatalogScope, type PermissionSnapshotContext } from '../permissions/permissionSnapshot'
+import { catalogScopeKey, copyPermissionBinding, isCatalogScope, isPermissionSnapshotContext, permissionContextKey, snapshotExpiry, type CatalogScope, type PermissionSnapshotContext } from '../permissions/permissionSnapshot'
 import { canonicalJdk25Locale, isCanonicalJdk25Locale } from './jdk25Locale'
 
 export interface PageI18nQuery {
@@ -261,11 +261,14 @@ export const createPageI18nLoader = (options: PageI18nLoaderOptions): PageI18nLo
   return {
     setIdentity: (nextIdentity) => {
       if (disposed) throw new Error('Page i18n loader has been disposed')
+      const now = Date.now()
       if (nextIdentity !== null && (!isPermissionSnapshotContext(nextIdentity) || nextIdentity.requestEpoch !== options.requestContext.epoch
-        || !(snapshotExpiry(nextIdentity.snapshotExpiresAt) > Date.now()))) throw new Error('Page i18n identity context is invalid or expired')
-      const nextKey = nextIdentity === null ? null : JSON.stringify([permissionBindingKey(nextIdentity), nextIdentity.requestEpoch, nextIdentity.snapshotExpiresAt])
-      if (identityKey === nextKey) return
-      clear(); clearTimeout(identityTimer)
+        || !(snapshotExpiry(nextIdentity.snapshotExpiresAt) > now))) throw new Error('Page i18n identity context is invalid or expired')
+      const nextKey = nextIdentity === null ? null : permissionContextKey(nextIdentity)
+      if (identityKey === nextKey && identity?.snapshotExpiresAt === nextIdentity?.snapshotExpiresAt) return
+      // An expired context must discard its resources even if its timer has not fired yet.
+      if (identityKey !== nextKey || (identity !== null && snapshotExpiry(identity.snapshotExpiresAt) <= now)) clear()
+      clearTimeout(identityTimer)
       identityKey = nextKey
       identity = nextIdentity === null ? null : Object.freeze({ ...copyPermissionBinding(nextIdentity),
         requestEpoch: nextIdentity.requestEpoch, snapshotExpiresAt: nextIdentity.snapshotExpiresAt })

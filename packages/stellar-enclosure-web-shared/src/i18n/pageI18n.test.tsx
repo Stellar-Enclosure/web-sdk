@@ -61,6 +61,8 @@ describe('version-bound page i18n', () => {
     const loader = createPageI18nLoader({ fetchBundle, requestContext })
     loader.setIdentity(identity())
     const shown = await loader.load(query)
+    loader.setIdentity(identity({ snapshotExpiresAt: new Date(Date.now() + 120_000).toISOString() }))
+    expect(shown.t('title')).toBe('Alice')
     const old = loader.load(query, { refresh: true }).catch(error => error)
     await Promise.resolve()
     requestContext.invalidate()
@@ -72,10 +74,62 @@ describe('version-bound page i18n', () => {
     loader.dispose()
   })
 
+  it('retains live resources and pending loads through an early renewal of the same permission context', async () => {
+    vi.useFakeTimers()
+    const chinese = deferred<PageI18nBundle>()
+    const fetchBundle = vi.fn().mockResolvedValueOnce(bundle({ title: 'Orders' })).mockReturnValueOnce(chinese.promise)
+    const loader = createPageI18nLoader({ fetchBundle, requestContext: new AuthRequestContext() })
+    loader.setIdentity(identity({ snapshotExpiresAt: new Date(Date.now() + 1000).toISOString() }))
+    const english = await loader.load(query)
+    const chineseQuery = { ...query, locale: 'zh-CN' }
+    const loadingChinese = loader.load(chineseQuery)
+    void loadingChinese.catch(() => undefined)
+    await vi.advanceTimersByTimeAsync(500)
+
+    loader.setIdentity(identity({ snapshotExpiresAt: new Date(Date.now() + 2000).toISOString() }))
+    await vi.advanceTimersByTimeAsync(501)
+    expect(english.t('title')).toBe('Orders')
+    expect((await loader.load(query)).source).toBe('cache')
+    chinese.resolve(bundle({ title: '订单' }, { locale: 'zh-CN' }))
+    const chineseResult = await loadingChinese
+    expect(chineseResult.source).toBe('remote')
+    expect(chineseResult.t('title')).toBe('订单')
+    expect(fetchBundle).toHaveBeenCalledTimes(2)
+
+    await vi.advanceTimersByTimeAsync(1499)
+    expect(english.t('title')).toBe('title')
+    expect(chineseResult.t('title')).toBe('title')
+    await expect(loader.load(query)).rejects.toMatchObject({ name: 'AbortError' })
+    loader.dispose()
+  })
+
+  it('honors an earlier deadline and never revives a cached translator after expiry', async () => {
+    vi.useFakeTimers()
+    const fetchBundle = vi.fn().mockResolvedValueOnce(bundle({ title: 'Old' })).mockResolvedValueOnce(bundle({ title: 'Fresh' }))
+    const loader = createPageI18nLoader({ fetchBundle, requestContext: new AuthRequestContext() })
+    loader.setIdentity(identity())
+    const expired = await loader.load(query)
+    loader.setIdentity(identity({ snapshotExpiresAt: new Date(Date.now() + 500).toISOString() }))
+    expect(expired.t('title')).toBe('Old')
+
+    // Resume after the deadline without running the old timeout callback yet.
+    vi.setSystemTime(Date.now() + 501)
+    await expect(loader.load(query)).rejects.toMatchObject({ name: 'AbortError' })
+    loader.setIdentity(identity())
+    expect(expired.t('title')).toBe('title')
+    const fresh = await loader.load(query)
+    expect(fresh.t('title')).toBe('Fresh')
+    expect(expired.t('title')).toBe('title')
+    expect(fetchBundle).toHaveBeenCalledTimes(2)
+    loader.dispose()
+  })
+
   it('isolates identity, authorization facts and catalog activation while retaining same-scope locale concurrency', async () => {
+    const nextTenant = { ...permissionBinding().catalogScope, tenantId: '1002' }
     const fetchBundle = vi.fn().mockResolvedValueOnce(bundle({ title: 'First' }))
       .mockResolvedValueOnce(bundle({ title: 'Second' }, { catalogActivationVersion: '8' }))
       .mockResolvedValueOnce(bundle({ title: '中文' }, { catalogActivationVersion: '8', locale: 'zh-CN' }))
+      .mockResolvedValueOnce(bundle({ title: 'Second tenant' }, { catalogActivationVersion: '8', catalogScope: nextTenant }))
     const loader = createPageI18nLoader({ fetchBundle, requestContext: new AuthRequestContext() })
     loader.setIdentity(identity())
     const first = await loader.load(query)
@@ -83,9 +137,13 @@ describe('version-bound page i18n', () => {
     expect(first.t('title')).toBe('title')
     await expect(loader.load(query)).rejects.toThrow('catalog scope and version')
     const nextQuery = { ...query, catalogActivationVersion: '8' }
-    expect((await loader.load(nextQuery)).t('title')).toBe('Second')
+    const current = await loader.load(nextQuery)
+    expect(current.t('title')).toBe('Second')
     expect((await loader.load({ ...nextQuery, locale: 'zh-CN' })).t('title')).toBe('中文')
     await expect(loader.load({ ...nextQuery, namespaceCode: 'other' })).rejects.toThrow('catalog scope and version')
+    loader.setIdentity(identity({ subject: 'bob', authVersion: '12', catalogVersion: '8', catalogScope: nextTenant }))
+    expect((await loader.load(nextQuery)).t('title')).toBe('Second tenant')
+    expect(current.t('title')).toBe('title')
     loader.dispose()
   })
 
