@@ -14,7 +14,7 @@ test "$(git rev-parse HEAD)" = "$CI_COMMIT_SHA"
 test -z "$(git status --porcelain)"
 
 package=@stellar-enclosure/stellar-enclosure-web-shared
-version=0.1.3
+version=0.1.4
 node --input-type=commonjs - "$package" "$version" <<'NODE'
 const manifest = require('./packages/stellar-enclosure-web-shared/package.json')
 if (manifest.name !== process.argv[2] || manifest.version !== process.argv[3]) {

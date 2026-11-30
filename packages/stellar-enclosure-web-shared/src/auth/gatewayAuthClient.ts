@@ -60,10 +60,13 @@ export interface PublicOAuthClient {
   login(returnTo?: string, options?: { readonly reauthenticate?: boolean }): Promise<void>
   completeRedirect(url?: string, signal?: AbortSignal): Promise<PublicOAuthLoginResult>
   authorizeInPopup(id: string, signal?: AbortSignal): Promise<PublicOAuthIdentity>
+  authorizeSilently(id?: string, signal?: AbortSignal, expectedSubject?: string): Promise<PublicOAuthIdentity>
+  enableSilentRenewal(id?: string): void
   identity(id?: string): PublicOAuthIdentity | undefined
   authority(id?: string): ResourceRequestAuthority
   bootstrap<T>(path: string, id?: string, signal?: AbortSignal): Promise<T>
   logout(options?: { readonly sso?: boolean }): void
+  logoutPortal(): Promise<void>
 }
 
 interface AuthorizationTransaction {
@@ -82,6 +85,8 @@ interface ResourceSession {
   readonly context: AuthRequestContext
   token?: { readonly value: string; readonly identity: PublicOAuthIdentity }
   expiryTimer?: ReturnType<typeof setTimeout>
+  silentRenewal?: boolean
+  silentRequest?: Promise<PublicOAuthIdentity>
 }
 
 const TRANSACTION_PREFIX = 'stellar.public-oauth.v1.'
@@ -111,6 +116,8 @@ export const createPublicOAuthClient = (options: PublicOAuthClientOptions): Publ
     clearTimeout(session.expiryTimer)
     delete session.expiryTimer
     delete session.token
+    delete session.silentRenewal
+    delete session.silentRequest
   }
   const invalidate = (session: ResourceSession) => {
     clearToken(session)
@@ -124,7 +131,7 @@ export const createPublicOAuthClient = (options: PublicOAuthClientOptions): Publ
   const current = (session: ResourceSession) => {
     const token = session.token
     if (token && token.identity.accessExpiresAt <= Date.now()) {
-      invalidate(session)
+      if (!session.silentRenewal) invalidate(session)
       return undefined
     }
     return token
@@ -136,6 +143,19 @@ export const createPublicOAuthClient = (options: PublicOAuthClientOptions): Publ
       apiBaseUrl: session.registration.apiBaseUrl,
       resource: session.registration.resource,
       context: session.context,
+      beforeRequest: async (signal: AbortSignal) => {
+        if (!allowed(session)) return fail('AUTHORIZATION_REQUIRED')
+        const token = session.token
+        if (!session.silentRenewal || !token || token.identity.accessExpiresAt > Date.now()) return
+        try {
+          await authorizeInFrame(session, signal, token.identity.subject)
+        } catch (error) {
+          if (!signal.aborted && session.token === token && error instanceof PublicOAuthError && error.code !== 'AUTHORITY_UNAVAILABLE') {
+            invalidate(session)
+          }
+          throw error
+        }
+      },
       authorizationHeader: () => {
         const token = allowed(session) ? current(session) : undefined
         if (!token) return fail('AUTHORIZATION_REQUIRED')
@@ -156,7 +176,7 @@ export const createPublicOAuthClient = (options: PublicOAuthClientOptions): Publ
     }
   }
 
-  const authorizationUrl = async (registration: PublicOAuthRegistration, tx: AuthorizationTransaction, reauthenticate: boolean) => {
+  const authorizationUrl = async (registration: PublicOAuthRegistration, tx: AuthorizationTransaction, prompt?: 'login' | 'none') => {
     const challenge = encode(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(tx.verifier))))
     const url = new URL(registration.authorizationEndpoint)
     url.search = new URLSearchParams({
@@ -164,11 +184,12 @@ export const createPublicOAuthClient = (options: PublicOAuthClientOptions): Publ
       scope: registration.scopes.join(' '), state: tx.state, nonce: tx.nonce, code_challenge_method: 'S256', code_challenge: challenge,
     }).toString()
     if (tx.browserBinding) url.searchParams.set('browser_binding', tx.browserBinding)
-    if (reauthenticate) url.searchParams.set('prompt', 'login')
+    if (prompt) url.searchParams.set('prompt', prompt)
     return url.href
   }
 
-  const exchange = async (session: ResourceSession, tx: AuthorizationTransaction, code: string, signal?: AbortSignal): Promise<PublicOAuthLoginResult> => {
+  const exchange = async (session: ResourceSession, tx: AuthorizationTransaction, code: string, signal?: AbortSignal,
+    silentSubject?: { readonly expected?: string }): Promise<PublicOAuthLoginResult> => {
     const { registration } = session
     const capture = session.context.capture(signal)
     const deadline = AbortSignal.timeout(timeout)
@@ -222,6 +243,7 @@ export const createPublicOAuthClient = (options: PublicOAuthClientOptions): Publ
     if (accessClaims.exp * 1000 - now > 600_000 || accessClaims.exp - accessClaims.iat > 600) fail('INVALID_TOKEN')
     const accessExpiresAt = Math.min(accessClaims.exp * 1000, identityClaims.exp * 1000, now + expiresIn * 1000)
     if (accessExpiresAt <= now) fail('INVALID_TOKEN')
+    if (silentSubject?.expected !== undefined && silentSubject.expected !== identityClaims.sub) fail('INVALID_TOKEN')
     if ([...sessions.values()].some(other => other !== session && allowed(other)
       && other.token && other.token.identity.accessExpiresAt > now && other.token.identity.subject !== identityClaims.sub)) {
       fail('INVALID_TOKEN')
@@ -231,10 +253,59 @@ export const createPublicOAuthClient = (options: PublicOAuthClientOptions): Publ
       subject: identityClaims.sub, clientId: registration.clientId, resource: registration.resource, accessExpiresAt,
       displayName: hasProfile ? profileText(identityClaims.name, 256) : undefined,
       username: hasProfile ? profileText(identityClaims.preferred_username, 128) : undefined })
-    invalidate(session)
+    if (!silentSubject) invalidate(session)
     session.token = { identity, value: access }
-    session.expiryTimer = setTimeout(() => invalidate(session), accessExpiresAt - now)
+    if (silentSubject) session.silentRenewal = true
+    scheduleExpiry(session)
     return { identity, returnTo: tx.returnTo }
+  }
+
+  function scheduleExpiry(session: ResourceSession) {
+    clearTimeout(session.expiryTimer)
+    const token = session.token
+    if (!token) return
+    const remaining = token.identity.accessExpiresAt - Date.now()
+    if (!session.silentRenewal || remaining <= 2_000) {
+      session.expiryTimer = setTimeout(() => invalidate(session), Math.max(1, remaining))
+      return
+    }
+    const renew = () => {
+      void authorizeInFrame(session, undefined, token.identity.subject).catch(error => {
+        if (session.token !== token) return
+        const retryIn = token.identity.accessExpiresAt - Date.now() - timeout
+        if (error instanceof PublicOAuthError && error.code === 'AUTHORITY_UNAVAILABLE' && retryIn > 1_000) {
+          session.expiryTimer = setTimeout(renew, Math.min(retryIn, 5_000))
+        } else {
+          invalidate(session)
+        }
+      })
+    }
+    const lead = Math.min(Math.max(30_000, timeout * 2), remaining / 3)
+    session.expiryTimer = setTimeout(renew, remaining - lead)
+  }
+
+  function authorizeInFrame(session: ResourceSession, signal?: AbortSignal, expectedSubject?: string): Promise<PublicOAuthIdentity> {
+    const capture = session.context.capture(signal)
+    const { registration } = session
+    const subject = expectedSubject ?? session.token?.identity.subject
+    const checkSubject = (identity: PublicOAuthIdentity) => {
+      capture.assertCurrent()
+      if (subject !== undefined && identity.subject !== subject) return fail('INVALID_TOKEN')
+      return identity
+    }
+    if (session.silentRequest) return session.silentRequest.then(checkSubject)
+    const request = (async () => {
+      if (!allowed(session)) return fail('AUTHORIZATION_REQUIRED')
+      const tx = createTransaction(registration, registration.popupRedirectUri ?? registration.redirectUri, '/')
+      const url = await authorizationUrl(registration, tx, 'none')
+      capture.assertCurrent()
+      const code = await receiveFrameCode(url, registration.issuer, tx, capture.signal, timeout)
+      return (await exchange(session, tx, code, capture.signal, { expected: subject })).identity
+    })()
+    session.silentRequest = request
+    const release = () => { if (session.silentRequest === request) delete session.silentRequest }
+    void request.then(release, release)
+    return request
   }
 
   return {
@@ -249,7 +320,7 @@ export const createPublicOAuthClient = (options: PublicOAuthClientOptions): Publ
       const tx = createTransaction(registration, registration.redirectUri, returnTo)
       invalidate(session)
       const capture = session.context.capture()
-      const url = await authorizationUrl(registration, tx, login.reauthenticate === true)
+      const url = await authorizationUrl(registration, tx, login.reauthenticate === true ? 'login' : undefined)
       capture.assertCurrent()
       if (active !== session) fail('AUTHORIZATION_REQUIRED')
       const key = TRANSACTION_PREFIX + registration.id
@@ -288,11 +359,27 @@ export const createPublicOAuthClient = (options: PublicOAuthClientOptions): Publ
       const capture = session.context.capture(signal)
       try {
         const tx = createTransaction(registration, redirectUri, '/')
-        const url = await authorizationUrl(registration, tx, false)
+        const url = await authorizationUrl(registration, tx)
         capture.assertCurrent()
         const code = await receivePopupCode(browser, popup, url, registration.issuer, tx, capture.signal)
         return (await exchange(session, tx, code, capture.signal)).identity
       } finally { popup.close() }
+    },
+    authorizeSilently: async (id = active.registration.id, signal, expectedSubject) => {
+      const session = find(id)
+      const token = allowed(session) ? current(session) : undefined
+      signal?.throwIfAborted()
+      if (!token) return authorizeInFrame(session, signal, expectedSubject)
+      if (expectedSubject !== undefined && token.identity.subject !== expectedSubject) return fail('INVALID_TOKEN')
+      session.silentRenewal = true
+      scheduleExpiry(session)
+      return token.identity
+    },
+    enableSilentRenewal: (id = active.registration.id) => {
+      const session = find(id)
+      if (!allowed(session) || !current(session)) return
+      session.silentRenewal = true
+      scheduleExpiry(session)
     },
     identity: (id = active.registration.id) => {
       const session = find(id)
@@ -314,17 +401,44 @@ export const createPublicOAuthClient = (options: PublicOAuthClientOptions): Publ
       clear()
       if (logout.sso === true) navigate(issuer + '/logout')
     },
+    logoutPortal: async () => {
+      const session = active
+      const { issuer, clientId } = session.registration
+      const endpoint = issuer + '/logout'
+      const prepared = new URL(endpoint)
+      prepared.searchParams.set('client_id', clientId)
+      const capture = session.context.capture()
+      const signal = AbortSignal.any([capture.signal, AbortSignal.timeout(timeout)])
+      const request = (url: string, body?: URLSearchParams) => fetcher(url, {
+        method: body ? 'POST' : 'GET', body, credentials: 'include', redirect: 'error', cache: 'no-store',
+        referrerPolicy: 'origin', headers: { Accept: 'application/json' }, signal,
+      })
+      const preparation = await request(prepared.href)
+      capture.assertCurrent()
+      if (!preparation.ok) return fail(preparation.status === 401 ? 'AUTHORIZATION_REQUIRED' : 'AUTHORITY_UNAVAILABLE')
+      const data = await boundedJson(preparation)
+      if (!isObject(data) || typeof data.csrfToken !== 'string' || data.csrfToken.length === 0 || data.csrfToken.length > 1024) {
+        return fail('AUTHORITY_UNAVAILABLE')
+      }
+      capture.assertCurrent()
+      const completion = await request(endpoint, new URLSearchParams({ _csrf: data.csrfToken }))
+      if (completion.status !== 204) return fail(completion.status === 401 ? 'AUTHORIZATION_REQUIRED' : 'AUTHORITY_UNAVAILABLE')
+      if (active === session) clear()
+    },
   }
 }
 
-/** Used by the app's exact popup callback page. Only the one-use code and its correlation values cross windows. */
+export const isPublicOAuthSilentFrame = (browser: Window = window): boolean => !browser.opener && browser.parent !== browser
+
+/** Relay a one-use code from the app's registered callback to its popup opener or silent frame parent. */
 export const relayPublicOAuthPopupCode = (redirectUri: string, browser: Window = window): void => {
   const parsed = callbackUrl(browser.location.href)
   const callback = parsed.origin + parsed.pathname
-  if (callback !== redirectUri || parsed.origin !== browser.location.origin || !browser.opener) fail('INVALID_CALLBACK')
+  const receiver = browser.opener ?? (isPublicOAuthSilentFrame(browser) ? browser.parent : undefined)
+  if (callback !== redirectUri || parsed.origin !== browser.location.origin || !receiver) return fail('INVALID_CALLBACK')
   browser.history.replaceState(null, '', callback)
-  const { state, code, issuer, rejected } = parseCallback(parsed)
-  browser.opener.postMessage({ type: CODE_MESSAGE, state, code, issuer, rejected }, parsed.origin)
+  const { state, code, issuer, rejected, error } = parseCallback(parsed)
+  receiver.postMessage({ type: CODE_MESSAGE, state, code, issuer, rejected, ...(error ? { error } : {}) }, parsed.origin)
 }
 
 const sameRealm = (left: PublicOAuthRegistration, right: PublicOAuthRegistration) => left.issuer === right.issuer && left.tenantId === right.tenantId
@@ -419,7 +533,7 @@ function parseCallback(url: URL) {
   const names = ['code', 'state', 'iss', 'error', 'error_description', 'error_uri']
   if (!state || !randomValue.test(state) || [...params.keys()].some(key => !names.includes(key) || params.getAll(key).length !== 1)
     || (rejected ? params.has('code') : !isCode(code))) return fail('INVALID_CALLBACK')
-  return { state, code: code ?? '', issuer: params.get('iss') ?? undefined, rejected }
+  return { state, code: code ?? '', issuer: params.get('iss') ?? undefined, rejected, error: params.get('error') ?? undefined }
 }
 
 function isCode(code: unknown): code is string {
@@ -455,6 +569,50 @@ async function receivePopupCode(browser: NonNullable<PublicOAuthClientOptions['b
     browser.addEventListener('message', receive)
     signal.addEventListener('abort', abort, { once: true })
     try { popup.location.replace(url) } catch { finish(); reject(new PublicOAuthError('POPUP_UNAVAILABLE')) }
+  })
+}
+
+async function receiveFrameCode(url: string, issuer: string, tx: AuthorizationTransaction, signal: AbortSignal,
+  timeout: number): Promise<string> {
+  signal.throwIfAborted()
+  const origin = new URL(tx.redirectUri).origin
+  // Wujie executes the child in a same-origin iframe, while the registered callback belongs to the Portal document.
+  let host: Window = window
+  try { if (window.parent.location.origin === origin) host = window.parent } catch { /* Cross-origin parents are unrelated. */ }
+  if (host.location.origin !== origin) return fail('INVALID_CONFIGURATION')
+  const frame = host.document.createElement('iframe')
+  frame.hidden = true
+  frame.title = '续期登录'
+  frame.referrerPolicy = 'no-referrer'
+  return new Promise((resolve, reject) => {
+    const finish = () => {
+      clearTimeout(timer)
+      host.removeEventListener('message', receive)
+      signal.removeEventListener('abort', abort)
+      frame.remove()
+    }
+    const abort = () => { finish(); reject(signal.reason) }
+    const receive = (event: MessageEvent<unknown>) => {
+      if (event.source !== frame.contentWindow || event.origin !== origin || !isObject(event.data)
+        || event.data.type !== CODE_MESSAGE || event.data.state !== tx.state) return
+      finish()
+      if (event.data.issuer !== undefined && event.data.issuer !== issuer || Date.now() >= tx.expiresAt) {
+        reject(new PublicOAuthError('INVALID_CALLBACK'))
+      } else if (event.data.rejected === true) {
+        const error = event.data.error
+        reject(new PublicOAuthError(error === 'login_required' ? 'AUTHORIZATION_REQUIRED'
+          : error === 'temporarily_unavailable' || error === 'server_error' ? 'AUTHORITY_UNAVAILABLE' : 'AUTHORIZATION_REJECTED'))
+      } else if (event.data.rejected === false && isCode(event.data.code)) {
+        resolve(event.data.code)
+      } else {
+        reject(new PublicOAuthError('INVALID_CALLBACK'))
+      }
+    }
+    const timer = setTimeout(() => { finish(); reject(new PublicOAuthError('AUTHORITY_UNAVAILABLE')) }, timeout)
+    host.addEventListener('message', receive)
+    signal.addEventListener('abort', abort, { once: true })
+    frame.src = url
+    host.document.body.append(frame)
   })
 }
 

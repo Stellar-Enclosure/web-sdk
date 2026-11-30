@@ -1,3 +1,4 @@
+// @vitest-environment-options {"url": "https://portal.example/"}
 import { webcrypto } from 'node:crypto'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createHttpClient } from '../api/httpClient'
@@ -359,5 +360,66 @@ describe('independent second resource', () => {
     expect(replaceState).toHaveBeenCalledWith(null, '', callback)
     expect(postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'stellar.public-oauth.code.v1', state, code: 'secondary-code',
       issuer: undefined, rejected: false }, origin)
+  })
+
+  it('authorizes a registered resource in a hidden frame and renews without changing the request epoch', async () => {
+    const f = fixture([primary])
+    const epoch = f.client.authority().context.epoch
+    const reply = async (lifetime: number) => {
+      let frame: HTMLIFrameElement | null = null
+      await vi.waitFor(() => {
+        frame = document.querySelector('iframe')
+        expect(frame?.hidden).toBe(true)
+      }, { timeout: 4_500 })
+      const embedded = frame!
+      const destination = new URL(embedded.src)
+      expect(destination.searchParams.get('prompt')).toBe('none')
+      expect(destination.searchParams.get('redirect_uri')).toBe(primary.popupRedirectUri)
+      const now = Math.floor(Date.now() / 1000)
+      callbackTokens(f, await tokens(primary, destination.searchParams.get('nonce')!, { exp: now + lifetime }, { exp: now + lifetime }))
+      window.dispatchEvent(new MessageEvent('message', { source: embedded.contentWindow, origin, data: {
+        type: 'stellar.public-oauth.code.v1', state: destination.searchParams.get('state'), code: 'silent-code',
+        issuer: primary.issuer, rejected: false,
+      } }))
+    }
+    const first = f.client.authorizeSilently(primary.id, undefined, 'subject-123')
+    await reply(4)
+    const identity = await first
+    await reply(300)
+    await vi.waitFor(() => expect(f.client.identity()!.accessExpiresAt).toBeGreaterThan(identity.accessExpiresAt))
+    expect(f.client.authority().context.epoch).toBe(epoch)
+    expect(f.navigate).not.toHaveBeenCalled()
+    expect(f.values.size).toBe(0)
+
+    // Simulate returning from a suspended tab after its proactive timer could run.
+    vi.setSystemTime(f.client.identity()!.accessExpiresAt + 1_000)
+    const authority = f.client.authority()
+    const http = createHttpClient({ baseUrl: authority.apiBaseUrl, authority, fetch: f.fetch })
+    const request = http.request('/api/business')
+    await reply(300)
+    f.fetch.mockResolvedValueOnce(json({ ready: true }))
+    await expect(request).resolves.toEqual({ ready: true })
+    expect(f.client.authority().context.epoch).toBe(epoch)
+    f.client.logout()
+  })
+
+  it('clears the local Portal credential only after the CSRF-bound server logout succeeds', async () => {
+    const f = fixture([primary])
+    const address = await start(f)
+    callbackTokens(f, await tokens(primary, address.searchParams.get('nonce')!))
+    await f.client.completeRedirect(redirect(address))
+    f.fetch.mockResolvedValueOnce(json({ csrfToken: 'csrf-example-value' })).mockResolvedValueOnce(json({}, 503))
+    await expect(f.client.logoutPortal()).rejects.toMatchObject({ code: 'AUTHORITY_UNAVAILABLE' })
+    expect(f.client.identity()?.subject).toBe('subject-123')
+    f.fetch.mockResolvedValueOnce(json({ csrfToken: 'csrf-example-value' }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    await f.client.logoutPortal()
+    const requests = f.fetch.mock.calls.slice(-2)
+    expect(requests[0][0]).toBe(primary.issuer + '/logout?client_id=' + primary.clientId)
+    expect(requests[0][1]).toMatchObject({ method: 'GET', credentials: 'include', headers: { Accept: 'application/json' } })
+    expect(requests[1][0]).toBe(primary.issuer + '/logout')
+    expect(requests[1][1]).toMatchObject({ method: 'POST', credentials: 'include' })
+    expect((requests[1][1]?.body as URLSearchParams).get('_csrf')).toBe('csrf-example-value')
+    expect(f.client.identity()).toBeUndefined()
   })
 })

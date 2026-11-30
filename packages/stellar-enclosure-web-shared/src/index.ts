@@ -9,6 +9,7 @@ export { ApiError, classifyApiError, type ErrorClassification } from './api/erro
 // Auth
 export {
     createPublicOAuthClient,
+    isPublicOAuthSilentFrame,
     relayPublicOAuthPopupCode,
     PublicOAuthError,
     type PublicOAuthClient,

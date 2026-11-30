@@ -5,6 +5,7 @@ export interface ResourceRequestAuthority {
   readonly apiBaseUrl: string
   readonly resource: string
   readonly context: AuthRequestContext
+  beforeRequest?(signal: AbortSignal): Promise<void>
   authorizationHeader(): string
   invalidate(): void
 }
@@ -24,6 +25,7 @@ export type HttpClientConfig = HttpClientOptions & (
 
 export interface HttpClient {
   request<T>(path: string, init?: RequestInit, options?: HttpRequestOptions): Promise<T>
+  requestBlob(path: string, init?: RequestInit): Promise<Blob>
   withEventStream<T>(path: string, consume: (response: Response, signal: AbortSignal) => Promise<T>, init?: RequestInit): Promise<T>
 }
 
@@ -49,7 +51,7 @@ export const createHttpClient = (config: HttpClientConfig): HttpClient => {
   const dispatch = async <T>(
     path: string,
     init: RequestInit,
-    accept: 'application/json' | 'text/event-stream',
+    accept: 'application/json' | 'text/event-stream' | 'application/octet-stream',
     consume: (response: Response, signal: AbortSignal) => Promise<T>,
   ): Promise<T> => {
     const url = appendApiPath(baseUrl, path)
@@ -59,7 +61,6 @@ export const createHttpClient = (config: HttpClientConfig): HttpClient => {
     }
     const capture = context.capture(init.signal ?? undefined)
     capture.assertCurrent()
-    if (authority) headers.set('Authorization', authority.authorizationHeader())
     headers.set('Accept', accept)
     if (shouldSetJsonContentType(init.body) && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
 
@@ -67,6 +68,12 @@ export const createHttpClient = (config: HttpClientConfig): HttpClient => {
     const timer = setTimeout(() => deadline.abort(), timeout)
     const signal = AbortSignal.any([capture.signal, deadline.signal])
     try {
+      if (authority?.beforeRequest) {
+        await authority.beforeRequest(signal)
+        capture.assertCurrent()
+        signal.throwIfAborted()
+      }
+      if (authority) headers.set('Authorization', authority.authorizationHeader())
       const response = await fetcher(url, {
         ...init, credentials: 'omit', headers, signal, redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
       })
@@ -114,6 +121,7 @@ export const createHttpClient = (config: HttpClientConfig): HttpClient => {
 
   return {
     request,
+    requestBlob: (path, init = {}) => dispatch(path, init, 'application/octet-stream', response => response.blob()),
     withEventStream: (path, consume, init = {}) => {
       if (init.method && init.method.toUpperCase() !== 'GET' || init.body != null) {
         throw new TypeError('An event subscription must use GET without a request body')
