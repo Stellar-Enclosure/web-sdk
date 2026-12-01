@@ -266,26 +266,13 @@ export const createPublicOAuthClient = (options: PublicOAuthClientOptions): Publ
 
   function scheduleExpiry(session: ResourceSession) {
     clearTimeout(session.expiryTimer)
+    delete session.expiryTimer
     const token = session.token
-    if (!token) return
+    // Silent authorization is demand-driven by an explicit request. Keep its
+    // subject binding for that request, without starting an idle iframe renewal.
+    if (!token || session.silentRenewal) return
     const remaining = token.identity.accessExpiresAt - Date.now()
-    if (!session.silentRenewal || remaining <= 2_000) {
-      session.expiryTimer = setTimeout(() => invalidate(session), Math.max(1, remaining))
-      return
-    }
-    const renew = () => {
-      void authorizeInFrame(session, undefined, token.identity.subject).catch(error => {
-        if (session.token !== token) return
-        const retryIn = token.identity.accessExpiresAt - Date.now() - timeout
-        if (error instanceof PublicOAuthError && error.code === 'AUTHORITY_UNAVAILABLE' && retryIn > 1_000) {
-          session.expiryTimer = setTimeout(renew, Math.min(retryIn, 5_000))
-        } else {
-          invalidate(session)
-        }
-      })
-    }
-    const lead = Math.min(Math.max(30_000, timeout * 2), remaining / 3)
-    session.expiryTimer = setTimeout(renew, remaining - lead)
+    session.expiryTimer = setTimeout(() => invalidate(session), Math.max(1, remaining))
   }
 
   function authorizeInFrame(session: ResourceSession, signal?: AbortSignal, expectedSubject?: string): Promise<PublicOAuthIdentity> {

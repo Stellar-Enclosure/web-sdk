@@ -10,6 +10,17 @@ import { Rbac3Provider } from './Rbac3Provider'
 const deferred = <T,>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done }); return { promise, resolve } }
 
 describe('Rbac3Provider version-bound authority view', () => {
+  it('does one initial network read in Strict Mode when the host has not read authorization', async () => {
+    const props = fixture()
+    const wrapper = ({children}: PropsWithChildren) => <StrictMode>
+      <Rbac3Provider {...props}>{children}</Rbac3Provider>
+    </StrictMode>
+    const {result} = renderHook(useRbac3Authorization, {wrapper})
+    await waitFor(() => expect(result.current.status).toBe('READY'))
+    expect(props.client.getAbout).toHaveBeenCalledOnce()
+    expect(props.client.getPermissionSnapshot).toHaveBeenCalledOnce()
+  })
+
   it('initializes once from a host result in Strict Mode but reads fresh data on retry', async () => {
     const permission = snapshot()
     const props = fixture({}, permission)

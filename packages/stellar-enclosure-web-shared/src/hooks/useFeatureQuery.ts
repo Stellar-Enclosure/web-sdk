@@ -25,5 +25,6 @@ export const useFeatureQuery = <T>(
     enabled: deps.status === 'READY' && (options?.enabled ?? true),
     retry: false,
     refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   })
 }

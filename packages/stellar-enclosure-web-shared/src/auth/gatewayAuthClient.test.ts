@@ -212,8 +212,7 @@ describe('tenant public OAuth authorization', () => {
     expect(f.values.size).toBe(0)
   })
 
-  it.each(['knowledge:read', 'openid openid', 'openid  knowledge:read', 'openid\tknowledge:read'])
-  ('rejects malformed or non-OIDC approved scopes (%s)', async scope => {
+  it.each(['knowledge:read', 'openid openid', 'openid  knowledge:read', 'openid\tknowledge:read'])('rejects malformed or non-OIDC approved scopes (%s)', async scope => {
     const f = fixture([primary])
     const address = await start(f)
     callbackTokens(f, await tokens(primary, address.searchParams.get('nonce')!, {}, { scope }))
@@ -414,7 +413,26 @@ describe('independent second resource', () => {
       issuer: undefined, rejected: false }, origin)
   })
 
-  it('authorizes a registered resource in a hidden frame and renews without changing the request epoch', async () => {
+  it('does not schedule background work when request-time renewal is enabled after a redirect', async () => {
+    const f = fixture([primary])
+    const address = await start(f)
+    callbackTokens(f, await tokens(primary, address.searchParams.get('nonce')!))
+    vi.useFakeTimers()
+    await f.client.completeRedirect(redirect(address))
+    f.client.enableSilentRenewal()
+    const waiting = f.client.authority().context.capture()
+
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect(f.fetch).toHaveBeenCalledTimes(2)
+    expect(document.querySelector('iframe')).toBeNull()
+    expect(waiting.signal.aborted).toBe(false)
+    expect(f.client.identity()).toBeUndefined()
+    expect(() => f.client.authority().authorizationHeader()).toThrow('AUTHORIZATION_REQUIRED')
+    f.client.logout()
+    expect(waiting.signal.aborted).toBe(true)
+  })
+
+  it('stays idle after silent authorization and renews only for an explicit request without changing the epoch', async () => {
     const f = fixture([primary])
     const epoch = f.client.authority().context.epoch
     const reply = async (lifetime: number) => {
@@ -438,15 +456,18 @@ describe('independent second resource', () => {
     await reply(4)
     const identity = await first
     window.sessionStorage.setItem(storedPageBundle, 'cached language bundle')
-    await reply(300)
-    await vi.waitFor(() => expect(f.client.identity()!.accessExpiresAt).toBeGreaterThan(identity.accessExpiresAt))
+    const requestsAfterEntry = f.fetch.mock.calls.length
+    vi.useFakeTimers()
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect(document.querySelector('iframe')).toBeNull()
+    expect(f.fetch).toHaveBeenCalledTimes(requestsAfterEntry)
+    expect(f.client.identity()).toBeUndefined()
     expect(f.client.authority().context.epoch).toBe(epoch)
     expect(window.sessionStorage.getItem(storedPageBundle)).toBe('cached language bundle')
     expect(f.navigate).not.toHaveBeenCalled()
     expect(f.values.size).toBe(0)
 
-    // Simulate returning from a suspended tab after its proactive timer could run.
-    vi.setSystemTime(f.client.identity()!.accessExpiresAt + 1_000)
+    // An explicit request can authorize again, sharing one flight with another caller.
     const authority = f.client.authority()
     const http = createHttpClient({ baseUrl: authority.apiBaseUrl, authority, fetch: f.fetch })
     const earlierView = new AbortController()
