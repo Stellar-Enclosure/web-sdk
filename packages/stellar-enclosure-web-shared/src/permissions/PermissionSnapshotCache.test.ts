@@ -3,7 +3,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { StrictMode, createElement, type PropsWithChildren } from 'react'
 import { AuthRequestContext } from '../auth/authRequestContext'
 import { permissionBinding, permissionSnapshot } from '../test/permissionFixtures'
-import type { PermissionSnapshot } from './permissionSnapshot'
+import { isPermissionSnapshotBinding, isSnapshotCurrent, type PermissionSnapshot } from './permissionSnapshot'
 import { createPermissionSnapshotCache } from './permissionSnapshotCache'
 import { usePermissionSnapshot } from './usePermissionSnapshot'
 
@@ -13,6 +13,39 @@ const deferred = <T,>() => {
   return { promise, resolve }
 }
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
+
+describe('permission snapshot issuer', () => {
+  const originIssuer = 'https://auth-test1.stellar.k8s.internal.egon.top'
+
+  it('loads a snapshot for a canonical HTTPS origin with its exact issuer string', async () => {
+    const snapshot = permissionSnapshot({ issuer: originIssuer })
+    const cache = createPermissionSnapshotCache(async () => snapshot)
+    try {
+      await expect(cache.load(permissionBinding({ issuer: originIssuer }))).resolves.toMatchObject({ issuer: originIssuer })
+      expect(cache.getState().status).toBe('READY')
+      expect(isSnapshotCurrent(snapshot, permissionBinding({ issuer: originIssuer + '/' }))).toBe(false)
+      expect(isSnapshotCurrent(snapshot, permissionBinding({ issuer: 'https://auth-test2.stellar.k8s.internal.egon.top' }))).toBe(false)
+      expect(isSnapshotCurrent(permissionSnapshot(), permissionBinding())).toBe(true)
+    } finally {
+      cache.dispose()
+    }
+  })
+
+  it.each([
+    'http://auth-test1.stellar.k8s.internal.egon.top',
+    'https://AUTH-test1.stellar.k8s.internal.egon.top',
+    originIssuer + ':443',
+    'https://%61uth-test1.stellar.k8s.internal.egon.top',
+    'https://user:password@auth-test1.stellar.k8s.internal.egon.top',
+    originIssuer + '?tenant=1001',
+    originIssuer + '#realm',
+    originIssuer + '/tenants/1001?',
+    originIssuer + '/tenants/1001#',
+    originIssuer + '/tenants/%2e%2e',
+  ])('rejects a noncanonical or disallowed issuer URL: %s', issuer => {
+    expect(isPermissionSnapshotBinding(permissionBinding({ issuer }))).toBe(false)
+  })
+})
 
 describe('permission snapshot cache', () => {
   it('deduplicates the same complete binding and expires at the server deadline', async () => {

@@ -38,10 +38,10 @@ const identifier = (value: unknown, limit = 128): value is string => typeof valu
 const ids = (value: unknown): value is readonly string[] => Array.isArray(value) && value.length <= 10_000
   && value.every(item => decimal(item, true)) && new Set(value).size === value.length
 const issuer = (value: unknown): value is string => {
-  if (typeof value !== 'string' || value.length > 2048) return false
+  if (typeof value !== 'string' || value.length > 2048 || /[?#]/.test(value)) return false
   try {
     const uri = new URL(value)
-    return uri.protocol === 'https:' && !uri.username && !uri.password && !uri.search && !uri.hash && uri.href === value
+    return uri.protocol === 'https:' && !uri.username && !uri.password && (uri.href === value || uri.origin === value)
   } catch { return false }
 }
 export const isCatalogScope = (value: unknown): value is CatalogScope => record(value)

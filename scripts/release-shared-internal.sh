@@ -14,9 +14,9 @@ test "$(git rev-parse HEAD)" = "$CI_COMMIT_SHA"
 test -z "$(git status --porcelain)"
 
 shared_package=@stellar-enclosure/stellar-enclosure-web-shared
-shared_version=0.1.10
+shared_version=0.1.11
 react_package=@stellar-enclosure/stellar-enclosure-tianquan-jianshen-react-sdk
-react_version=0.1.4
+react_version=0.1.5
 node --input-type=commonjs - "$shared_package" "$shared_version" "$react_package" "$react_version" <<'NODE'
 const [sharedName, sharedVersion, reactName, reactVersion] = process.argv.slice(2)
 const lock = require('./package-lock.json')
