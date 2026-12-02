@@ -2,7 +2,7 @@ import { createInstance } from 'i18next'
 import type { AuthRequestContext } from '../auth/authRequestContext'
 import { catalogScopeKey, copyPermissionBinding, isCatalogScope, isPermissionSnapshotContext, permissionContextKey, snapshotExpiry, type CatalogScope, type PermissionSnapshotContext } from '../permissions/permissionSnapshot'
 import { canonicalJdk25Locale, isCanonicalJdk25Locale } from './jdk25Locale'
-import { clearPageI18nSessionCache, maxSessionBundleAgeMs, readSessionBundle, removeSessionBundle, sessionBundleAddress, writeSessionBundle } from './pageI18nSessionCache'
+import { clearPageI18nSessionCache, maxSessionBundleAgeMs, readSessionBundle, removeSessionBundle, sessionBundleAddress, trackPageI18nSessionCacheScope, writeSessionBundle } from './pageI18nSessionCache'
 
 const maxBundleAgeMs = 5 * 60_000
 
@@ -138,7 +138,7 @@ export const createPageI18nLoader = (options: PageI18nLoaderOptions): PageI18nLo
 
   const forget = (): void => {
     clear()
-    clearPageI18nSessionCache()
+    if (identity) clearPageI18nSessionCache(identity)
   }
 
   const install = (namespace: string, locale: string, messages: Readonly<Record<string, string>>): void => {
@@ -204,7 +204,8 @@ export const createPageI18nLoader = (options: PageI18nLoaderOptions): PageI18nLo
     if (!request) {
       const controller = new AbortController()
       latestRequests.set(cacheKey, controller)
-      const cacheAddress = cacheTtlMs > 0 ? sessionBundleAddress(owner, query.pageCode, locale) : undefined
+      if (cacheTtlMs > 0) trackPageI18nSessionCacheScope(options.requestContext, owner)
+      const cacheAddress = cacheTtlMs > 0 ? sessionBundleAddress(owner, query.pageCode, locale, controller.signal) : undefined
       const promise = (async (): Promise<LoadedBundle> => {
         await ready
         assertRequestActive(expectedGeneration, cacheKey, controller)
@@ -279,7 +280,7 @@ export const createPageI18nLoader = (options: PageI18nLoaderOptions): PageI18nLo
     }
   }
 
-  const unsubscribe = options.requestContext.subscribe(() => { forget(); clearTimeout(identityTimer); identity = null; identityKey = null })
+  const unsubscribe = options.requestContext.subscribe(() => { clear(); clearTimeout(identityTimer); identity = null; identityKey = null })
 
   return {
     setIdentity: (nextIdentity) => {
@@ -292,7 +293,7 @@ export const createPageI18nLoader = (options: PageI18nLoaderOptions): PageI18nLo
       // An expired context must discard its resources even if its timer has not fired yet.
       if (identity !== null && (identityKey !== nextKey || snapshotExpiry(identity.snapshotExpiresAt) <= now)) forget()
       else if (identity && nextIdentity && snapshotExpiry(nextIdentity.snapshotExpiresAt) < snapshotExpiry(identity.snapshotExpiresAt)) {
-        clearPageI18nSessionCache()
+        clearPageI18nSessionCache(identity)
       }
       clearTimeout(identityTimer)
       identityKey = nextKey

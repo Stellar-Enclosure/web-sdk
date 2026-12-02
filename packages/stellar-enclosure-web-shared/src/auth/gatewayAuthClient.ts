@@ -1,5 +1,5 @@
 import { createHttpClient, type ResourceRequestAuthority } from '../api/httpClient'
-import { clearPageI18nSessionCache } from '../i18n/pageI18nSessionCache'
+import { clearPageI18nSessionCacheForIdentity } from '../i18n/pageI18nSessionCache'
 import { AuthRequestContext, normalizeApiBase } from './authRequestContext'
 
 export interface PublicOAuthRegistration {
@@ -123,12 +123,10 @@ export const createPublicOAuthClient = (options: PublicOAuthClientOptions): Publ
   }
   const invalidate = (session: ResourceSession) => {
     clearToken(session)
-    clearPageI18nSessionCache()
     session.context.invalidate()
   }
   const clear = () => {
     for (const session of sessions.values()) clearToken(session)
-    clearPageI18nSessionCache()
     for (const session of sessions.values()) session.context.invalidate()
     for (const id of sessions.keys()) storage().removeItem(TRANSACTION_PREFIX + id)
   }
@@ -402,6 +400,7 @@ export const createPublicOAuthClient = (options: PublicOAuthClientOptions): Publ
     },
     logoutPortal: async () => {
       const session = active
+      const identity = session.token?.identity
       const { issuer, clientId } = session.registration
       const endpoint = issuer + '/logout'
       const prepared = new URL(endpoint)
@@ -422,7 +421,8 @@ export const createPublicOAuthClient = (options: PublicOAuthClientOptions): Publ
       capture.assertCurrent()
       const completion = await request(endpoint, new URLSearchParams({ _csrf: data.csrfToken }))
       if (completion.status !== 204) return fail(completion.status === 401 ? 'AUTHORIZATION_REQUIRED' : 'AUTHORITY_UNAVAILABLE')
-      if (active === session) clear()
+      clearPageI18nSessionCacheForIdentity(identity)
+      if (active === session && capture.epoch === session.context.epoch) clear()
     },
   }
 }

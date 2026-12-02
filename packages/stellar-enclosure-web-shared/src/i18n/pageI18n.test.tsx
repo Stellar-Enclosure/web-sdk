@@ -17,8 +17,9 @@ const bundle = (messages: Record<string, string>, overrides: Partial<PageI18nBun
 })
 const deferred = <T,>() => { let resolve!: (value: T) => void; let reject!: (error: unknown) => void
   const promise = new Promise<T>((done, failed) => { resolve = done; reject = failed }); return { promise, resolve, reject } }
-const storedBundles = () => Array.from({ length: sessionStorage.length }, (_, index) => sessionStorage.key(index)!)
-  .filter(key => /^stellar:page-i18n:v1:[a-f0-9]{64}$/.test(key))
+const privateCacheKeys = () => Object.keys(sessionStorage).filter(key => key.startsWith('stellar:page-i18n:v2:')
+  && key !== 'stellar:page-i18n:v2:migrated')
+const storedBundles = () => privateCacheKeys().filter(key => /^stellar:page-i18n:v2:[a-f0-9]{64}:bundle:[a-f0-9]{64}$/.test(key))
 beforeEach(() => { vi.stubGlobal('crypto', webcrypto) })
 afterEach(() => {
   vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals()
@@ -97,10 +98,10 @@ describe('version-bound page i18n', () => {
     await vi.waitFor(() => expect(fetchBundle).toHaveBeenCalledTimes(2))
     requestContext.invalidate()
     expect(shown.t('title')).toBe('title')
-    expect(sessionStorage.length).toBe(0)
+    expect(privateCacheKeys()).toEqual([])
     delayed.resolve(bundle({ title: 'Late Alice' }))
     expect(await old).toMatchObject({ name: 'AbortError' })
-    expect(sessionStorage.length).toBe(0)
+    expect(privateCacheKeys()).toEqual([])
     await expect(loader.load(query)).rejects.toMatchObject({ name: 'AbortError' })
     expect(() => loader.setIdentity(identity())).toThrow('invalid or expired')
     loader.dispose()
@@ -194,7 +195,7 @@ describe('version-bound page i18n', () => {
     const shared = loader.load(query)
     await Promise.all([expect(refresh).rejects.toMatchObject({ status }), expect(shared).rejects.toMatchObject({ status })])
     expect(previous.t('title')).toBe('title')
-    expect(sessionStorage.length).toBe(0)
+    expect(privateCacheKeys()).toEqual([])
     loader.dispose()
   })
 
@@ -273,7 +274,7 @@ describe('page bundle session cache', () => {
 
     expect(storedBundles()).toHaveLength(1)
     const [key] = storedBundles()
-    expect(key).toMatch(/^stellar:page-i18n:v1:[a-f0-9]{64}$/)
+    expect(key).toMatch(/^stellar:page-i18n:v2:[a-f0-9]{64}:bundle:[a-f0-9]{64}$/)
     const stored = sessionStorage.getItem(key)!
     expect(stored).toContain('Orders')
     for (const privateValue of [binding.subject, binding.issuer, 'rootRoleIds', 'permissionCodes', 'secret-token']) {
@@ -379,7 +380,7 @@ describe('page bundle session cache', () => {
     loader.dispose()
   })
 
-  it('does not recreate browser cache from a response in flight during an origin logout', async () => {
+  it('does not recreate browser cache from a response in flight after its scope is cleared', async () => {
     const response = deferred<PageI18nBundle>()
     const started = deferred<void>()
     const loader = start(() => {
@@ -388,11 +389,31 @@ describe('page bundle session cache', () => {
     })
     const loading = loader.load(query)
     await started.promise
-    clearPageI18nSessionCache()
+    clearPageI18nSessionCache(identity())
     response.resolve(bundle({ title: 'Late page bundle' }))
     await loading
-    expect(sessionStorage.length).toBe(0)
+    expect(privateCacheKeys()).toEqual([])
     loader.dispose()
+  })
+
+  it('replaces the persisted scope lease and bundle after remount with a different role', async () => {
+    const first = start(async () => bundle({ title: 'First role' }))
+    await first.load(query)
+    first.dispose()
+    const [old] = storedBundles()
+    const sibling = identity({ subject: 'another-user' })
+    const other = start(async () => bundle({ title: 'Sibling account' }), sibling)
+    await other.load(query)
+    other.dispose()
+    const [siblingKey] = storedBundles().filter(key => key !== old)
+
+    const changed = identity({ activeRoleContext: { applicationCode: 'orders', rootRoleIds: ['22'], effectiveRoleIds: ['22'] } })
+    const next = start(async () => bundle({ title: 'New role' }), changed)
+    expect((await next.load(query)).source).toBe('remote')
+    expect(sessionStorage.getItem(old)).toBeNull()
+    expect(sessionStorage.getItem(siblingKey)).toContain('Sibling account')
+    expect(storedBundles()).toHaveLength(2)
+    next.dispose()
   })
 
   it('clears only session translation entries, including after the loader has been disposed', async () => {
@@ -403,7 +424,9 @@ describe('page bundle session cache', () => {
     loader.dispose()
     expect(storedBundles()).toHaveLength(1)
     clearPageI18nSessionCache()
-    expect(sessionStorage.length).toBe(1)
+    expect(storedBundles()).toHaveLength(1)
+    clearPageI18nSessionCache(identity())
+    expect(privateCacheKeys()).toEqual([])
     expect(sessionStorage.getItem('preference')).toBe('zh-CN')
     expect(localStorage.getItem('preference')).toBe('en-US')
     localStorage.removeItem('preference')

@@ -1,7 +1,10 @@
 // @vitest-environment-options {"url": "https://portal.example/"}
 import { webcrypto } from 'node:crypto'
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createHttpClient } from '../api/httpClient'
+import { sessionBundleAddress, trackPageI18nSessionCacheScope } from '../i18n/pageI18nSessionCache'
+import { permissionBinding } from '../test/permissionFixtures'
+import type { AuthRequestContext } from './authRequestContext'
 import { createPublicOAuthClient, relayPublicOAuthPopupCode, type PublicOAuthRegistration } from './gatewayAuthClient'
 
 const crypto = webcrypto as unknown as Crypto
@@ -17,9 +20,19 @@ beforeAll(async () => {
   key = await crypto.subtle.generateKey(algorithm, true, ['sign', 'verify'])
   jwk = { ...await crypto.subtle.exportKey('jwk', key.publicKey), kid: 'primary-key', alg: 'RS256', use: 'sig' } as JsonWebKey
 })
-afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); window.sessionStorage.clear() })
+beforeEach(() => { vi.stubGlobal('crypto', webcrypto) })
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); window.sessionStorage.clear() })
 
-const storedPageBundle = 'stellar:page-i18n:v1:' + 'a'.repeat(64)
+const storePageBundle = async (context?: AuthRequestContext, subject = 'subject-123', applicationCode = 'orders') => {
+  const fixture = permissionBinding()
+  const binding = permissionBinding({ issuer, subject, catalogScope: { ...fixture.catalogScope, tenantId: primary.tenantId, applicationCode },
+    activeRoleContext: { ...fixture.activeRoleContext, applicationCode } })
+  if (context) trackPageI18nSessionCacheScope(context, binding)
+  const address = await sessionBundleAddress(binding, 'page.list', 'en-US')
+  if (!address) throw new Error('Expected a session cache address')
+  window.sessionStorage.setItem(address.key, 'cached language bundle')
+  return address
+}
 
 function registration(id: string, target: string, realm = issuer, tenantId = '101'): PublicOAuthRegistration {
   return { id, tenantId, issuer: realm, clientId: 'public-' + id, resource: target, apiBaseUrl: target,
@@ -296,19 +309,22 @@ describe('tenant public OAuth authorization', () => {
     expect(new Headers(options?.headers).get('Authorization')).toBe('Bearer ' + token.access_token)
     const authority = f.client.authority()
     const waiting = authority.context.capture()
-    window.sessionStorage.setItem(storedPageBundle, 'cached language bundle')
+    const first = await storePageBundle(authority.context)
+    const sibling = await storePageBundle(undefined, 'subject-123', 'inventory')
     await vi.advanceTimersByTimeAsync(300_001)
     expect(waiting.signal.aborted).toBe(true)
     expect(() => authority.authorizationHeader()).toThrow('AUTHORIZATION_REQUIRED')
-    expect(window.sessionStorage.getItem(storedPageBundle)).toBeNull()
+    expect(window.sessionStorage.getItem(first.key)).toBeNull()
+    expect(window.sessionStorage.getItem(sibling.key)).toBe('cached language bundle')
     const currentGeneration = authority.context.capture()
-    window.sessionStorage.setItem(storedPageBundle, 'cached language bundle')
+    const current = await storePageBundle(authority.context)
     f.client.selectResource(secondary.id)
-    expect(window.sessionStorage.getItem(storedPageBundle)).toBe('cached language bundle')
+    expect(window.sessionStorage.getItem(current.key)).toBe('cached language bundle')
     f.client.selectResource(other.id)
     expect(currentGeneration.signal.aborted).toBe(true)
     expect(() => authority.authorizationHeader()).toThrow('AUTHORIZATION_REQUIRED')
-    expect(window.sessionStorage.getItem(storedPageBundle)).toBeNull()
+    expect(window.sessionStorage.getItem(current.key)).toBeNull()
+    expect(window.sessionStorage.getItem(sibling.key)).toBe('cached language bundle')
     await f.client.login()
     expect(f.navigate.mock.lastCall![0]).toContain(other.authorizationEndpoint)
     f.client.logout({ sso: true })
@@ -316,12 +332,12 @@ describe('tenant public OAuth authorization', () => {
     expect(f.values.size).toBe(0)
   })
 
-  it('removes cached translations when logging out before any page loader has started', () => {
+  it('preserves sibling translations when a client logs out without a bound identity', async () => {
     const f = fixture()
-    window.sessionStorage.setItem(storedPageBundle, 'cached language bundle')
+    const cached = await storePageBundle()
     window.sessionStorage.setItem('portal.preference', 'zh-CN')
     f.client.logout()
-    expect(window.sessionStorage.getItem(storedPageBundle)).toBeNull()
+    expect(window.sessionStorage.getItem(cached.key)).toBe('cached language bundle')
     expect(window.sessionStorage.getItem('portal.preference')).toBe('zh-CN')
   })
 
@@ -455,7 +471,7 @@ describe('independent second resource', () => {
     const first = f.client.authorizeSilently(primary.id, undefined, 'subject-123')
     await reply(4)
     const identity = await first
-    window.sessionStorage.setItem(storedPageBundle, 'cached language bundle')
+    const storedPageBundle = (await storePageBundle(f.client.authority().context)).key
     const requestsAfterEntry = f.fetch.mock.calls.length
     vi.useFakeTimers()
     await vi.advanceTimersByTimeAsync(600_000)
@@ -516,11 +532,14 @@ describe('independent second resource', () => {
     const address = await start(f)
     callbackTokens(f, await tokens(primary, address.searchParams.get('nonce')!))
     await f.client.completeRedirect(redirect(address))
-    window.sessionStorage.setItem(storedPageBundle, 'cached language bundle')
+    const primaryPage = await storePageBundle()
+    const secondaryPage = await storePageBundle(undefined, 'subject-123', 'inventory')
+    const anotherUser = await storePageBundle(undefined, 'subject-456')
     f.fetch.mockResolvedValueOnce(json({ csrfToken: 'csrf-example-value' })).mockResolvedValueOnce(json({}, 503))
     await expect(f.client.logoutPortal()).rejects.toMatchObject({ code: 'AUTHORITY_UNAVAILABLE' })
     expect(f.client.identity()?.subject).toBe('subject-123')
-    expect(window.sessionStorage.getItem(storedPageBundle)).toBe('cached language bundle')
+    expect(window.sessionStorage.getItem(primaryPage.key)).toBe('cached language bundle')
+    expect(window.sessionStorage.getItem(secondaryPage.key)).toBe('cached language bundle')
     f.fetch.mockResolvedValueOnce(json({ csrfToken: 'csrf-example-value' }))
       .mockResolvedValueOnce(new Response(null, { status: 204 }))
     await f.client.logoutPortal()
@@ -531,6 +550,10 @@ describe('independent second resource', () => {
     expect(requests[1][1]).toMatchObject({ method: 'POST', credentials: 'include' })
     expect((requests[1][1]?.body as URLSearchParams).get('_csrf')).toBe('csrf-example-value')
     expect(f.client.identity()).toBeUndefined()
-    expect(window.sessionStorage.getItem(storedPageBundle)).toBeNull()
+    for (const page of [primaryPage, secondaryPage]) {
+      expect(window.sessionStorage.getItem(page.key)).toBeNull()
+      expect(window.sessionStorage.getItem(page.leaseKey)).toBeNull()
+    }
+    expect(window.sessionStorage.getItem(anotherUser.key)).toBe('cached language bundle')
   })
 })
