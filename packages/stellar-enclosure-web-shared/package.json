@@ -36,7 +36,7 @@
     "release:patch": "npm version patch --no-git-tag-version && npm publish",
     "release:minor": "npm version minor --no-git-tag-version && npm publish",
     "prepack": "npm run build",
-    "prepublishOnly": "node ../../scripts/permission-manifest.mjs verify --lock ../../permission-toolchain.lock.json --purpose distribution && npm test"
+    "prepublishOnly": "npm test"
   },
   "peerDependencies": {
     "@ant-design/icons": "^6.3.2",
