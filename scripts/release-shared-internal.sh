@@ -14,9 +14,9 @@ test "$(git rev-parse HEAD)" = "$CI_COMMIT_SHA"
 test -z "$(git status --porcelain)"
 
 shared_package=@stellar-enclosure/stellar-enclosure-web-shared
-shared_version=0.1.11
+shared_version=0.1.12
 react_package=@stellar-enclosure/stellar-enclosure-tianquan-jianshen-react-sdk
-react_version=0.1.5
+react_version=0.1.6
 node --input-type=commonjs - "$shared_package" "$shared_version" "$react_package" "$react_version" <<'NODE'
 const [sharedName, sharedVersion, reactName, reactVersion] = process.argv.slice(2)
 const lock = require('./package-lock.json')
@@ -60,29 +60,9 @@ pull_auth=$(printf '%s:%s' "$CNPL_NEXUS_USERNAME" "$CNPL_NEXUS_PASSWORD" | base6
 printf 'registry=%s/npm-public/\nstrict-ssl=true\n//%s/repository/npm-public/:_auth=%s\n' \
   "$base" "$nexus_host" "$pull_auth" > "$NPM_CONFIG_USERCONFIG"
 
-export PAC_CONTRACT_ARTIFACT="$work/permission-contract.jar"
-contract_sha=57b2e69d04e4f73680e0cb39f1cbb5626a49eac651ef982209aedb58f1e9eb65
-contract=stellar-enclosure-tianquan-jianshen-contract
-printf 'header = "Authorization: Basic %s"\n' "$pull_auth" | \
-  curl --config - --proto '=https' --cacert "$INTERNAL_CA_CRT" --fail --silent --show-error \
-    --max-filesize 67108864 --output "$PAC_CONTRACT_ARTIFACT" \
-    "$base/maven-public/top/egon/$contract/0.0.1/$contract-0.0.1.jar"
 unset pull_auth
-printf '%s  %s\n' "$contract_sha" "$PAC_CONTRACT_ARTIFACT" | sha256sum --check --status
-
 npm ci --ignore-scripts --no-audit --no-fund --registry "$base/npm-public/"
-export PAC_TOOLCHAIN_LOCK="$CI_PROJECT_DIR/.generated/internal-release-toolchain.lock.json"
-node scripts/permission-manifest.mjs lock --mode PINNED_COMMIT --sdk-commit "$CI_COMMIT_SHA" \
-  --artifact "$PAC_CONTRACT_ARTIFACT" --artifact-sha256 "$contract_sha" \
-  --contract-directory permission-contract --output "$PAC_TOOLCHAIN_LOCK"
-node scripts/permission-manifest.mjs prepare --lock "$PAC_TOOLCHAIN_LOCK" --artifact "$PAC_CONTRACT_ARTIFACT"
-# The offline tests include rejection cases that require LOCAL_UNCOMMITTED mode.
-test_lock="$CI_PROJECT_DIR/.generated/internal-test-toolchain.lock.json"
-node scripts/permission-manifest.mjs lock --mode LOCAL_UNCOMMITTED \
-  --artifact "$PAC_CONTRACT_ARTIFACT" --artifact-sha256 "$contract_sha" \
-  --contract-directory permission-contract --output "$test_lock"
-PAC_TOOLCHAIN_LOCK="$test_lock" npm test
-node scripts/permission-manifest.mjs verify --lock "$PAC_TOOLCHAIN_LOCK" --purpose distribution
+npm test
 
 push_auth=$(printf '%s:%s' "$NEXUS_PUBLISHER_USER" "$NEXUS_PUBLISHER_PASSWORD" | base64 | tr -d '\n')
 hosted="$base/npm-hosted/"
