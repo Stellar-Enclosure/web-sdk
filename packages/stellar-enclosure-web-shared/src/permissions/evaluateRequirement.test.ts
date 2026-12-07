@@ -1,13 +1,34 @@
 // @vitest-environment node
-import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { evaluateRequirement, isPermissionRequirement } from './evaluateRequirement'
 
-const fixtures = JSON.parse(readFileSync(new URL('../../../../.generated/permission-contract/requirements-v1.json', import.meta.url), 'utf8')) as {
-  name: string; requirement: unknown; effective: string[]; allow: boolean
-}[]
+const fixtures: { name: string; requirement: unknown; effective: string[]; allow: boolean }[] = [
+  { name: 'all-complete', requirement: { mode: 'ALL', codes: ['order:read', 'order:write'] }, effective: ['order:read', 'order:write'], allow: true },
+  { name: 'all-missing', requirement: { mode: 'ALL', codes: ['order:read', 'order:write'] }, effective: ['order:read'], allow: false },
+  { name: 'any-one', requirement: { mode: 'ANY', codes: ['order:read', 'order:write'] }, effective: ['order:write'], allow: true },
+  { name: 'unknown-code', requirement: { mode: 'ANY', codes: ['order:unknown'] }, effective: ['order:read'], allow: false },
+  {
+    name: 'outer-and',
+    requirement: { allOf: [{ mode: 'ALL', codes: ['order:read'] }, { mode: 'ANY', codes: ['order:write', 'order:approve'] }] },
+    effective: ['order:read', 'order:approve'],
+    allow: true,
+  },
+  {
+    name: 'outer-and-denies',
+    requirement: { allOf: [{ mode: 'ALL', codes: ['order:read'] }, { mode: 'ANY', codes: ['order:write', 'order:approve'] }] },
+    effective: ['order:approve'],
+    allow: false,
+  },
+  { name: 'explicit-public', requirement: { access: 'PUBLIC' }, effective: [], allow: true },
+  {
+    name: 'public-does-not-remove-type',
+    requirement: { allOf: [{ mode: 'ALL', codes: ['order:read'] }, { access: 'PUBLIC' }] },
+    effective: [],
+    allow: false,
+  },
+]
 
-describe('RC JAR Java/TypeScript requirement truth contract', () => {
+describe('Permission requirement truth contract', () => {
   it.each(fixtures)('$name', fixture => {
     expect(evaluateRequirement(fixture.requirement, new Set(fixture.effective))).toBe(fixture.allow)
   })
