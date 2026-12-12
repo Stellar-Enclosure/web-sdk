@@ -166,6 +166,7 @@ export function WorkspaceList({
           data-region="pagination"
           style={{
             flex: '0 0 auto',
+            minHeight: 36,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',

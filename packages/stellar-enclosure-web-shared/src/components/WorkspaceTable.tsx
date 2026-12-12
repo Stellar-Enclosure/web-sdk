@@ -16,14 +16,19 @@ import {
 const WORKSPACE_TABLE_STYLE_ID = 'se-workspace-table-global-style'
 
 const WORKSPACE_TABLE_CSS = `
+:host {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
 .se-workspace-table-wrap {
-  flex: 1 1 0%;
+  flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   width: 100%;
   height: 100%;
   min-width: 0;
-  min-height: 0;
+  min-height: 180px;
   overflow: hidden;
 }
 .se-workspace-table-wrap .ant-table-wrapper,
@@ -31,7 +36,7 @@ const WORKSPACE_TABLE_CSS = `
 .se-workspace-table-wrap .ant-spin-container,
 .se-workspace-table-wrap .ant-table,
 .se-workspace-table-wrap .ant-table-container {
-  flex: 1 1 0%;
+  flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -42,7 +47,7 @@ const WORKSPACE_TABLE_CSS = `
   overflow: hidden !important;
 }
 .se-workspace-table-wrap .ant-table-body {
-  flex: 1 1 0%;
+  flex: 1 1 auto;
   min-height: 0;
   overflow-x: auto !important;
   overflow-y: auto !important;
@@ -361,6 +366,8 @@ export function WorkspaceTable<RecordType extends object>({
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const [measuredBodyHeight, setMeasuredBodyHeight] = useState<number | undefined>(undefined)
 
+  const rowCount = restProps.dataSource?.length ?? 0
+
   useEffect(() => {
     const el = wrapRef.current
     ensureWorkspaceTableStyle(el)
@@ -390,7 +397,7 @@ export function WorkspaceTable<RecordType extends object>({
       if (rafId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId)
       observer.disconnect()
     }
-  }, [])
+  }, [columns.length, rowCount])
 
   const normalizedColumns = useMemo<TableColumnType<RecordType>[]>(() => {
     return columns.map((col, colIdx) => {
