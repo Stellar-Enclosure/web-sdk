@@ -32,6 +32,7 @@ export interface WorkspaceListProps {
   readonly pageState: Omit<PageStateProps, 'children'>
   readonly pagination?: WorkspaceListPagination
   readonly footer?: ReactNode
+  readonly flushTable?: boolean
 }
 
 export type PureDateValidationResult =
@@ -78,22 +79,30 @@ export function WorkspaceList({
   pageState,
   pagination,
   footer,
+  flushTable = false,
 }: WorkspaceListProps) {
+  const isStateFallback =
+    pageState.loading ||
+    (pageState.error !== null && pageState.error !== undefined && !pageState.showPartial) ||
+    pageState.empty
+
   return (
     <section
       aria-label={ariaLabel}
       style={{
-        flex: '1 1 auto',
+        flex: '1 1 0%',
         display: 'flex',
         flexDirection: 'column',
         gap: 12,
         minWidth: 0,
-        minHeight: 'calc(100vh - 140px)',
+        minHeight: 0,
         height: '100%',
+        maxHeight: '100%',
+        overflow: 'hidden',
       }}
     >
       {filters !== undefined && filters !== null && (
-        <div data-region="query">
+        <div data-region="query" style={{ flex: '0 0 auto' }}>
           <Card size="small">{filters}</Card>
         </div>
       )}
@@ -102,6 +111,7 @@ export function WorkspaceList({
         <div
           data-region="toolbar"
           style={{
+            flex: '0 0 auto',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
@@ -116,7 +126,7 @@ export function WorkspaceList({
       <div
         data-region="table"
         style={{
-          flex: '1 1 auto',
+          flex: '1 1 0%',
           display: 'flex',
           flexDirection: 'column',
           minWidth: 0,
@@ -127,8 +137,25 @@ export function WorkspaceList({
       >
         <Card
           size="small"
-          style={{ flex: '1 1 auto', display: 'flex', flexDirection: 'column' }}
-          styles={{ body: { padding: 12, flex: '1 1 auto', display: 'flex', flexDirection: 'column' } }}
+          style={{
+            flex: '1 1 0%',
+            display: 'flex',
+            flexDirection: 'column',
+            minWidth: 0,
+            minHeight: 0,
+            overflow: flushTable ? 'hidden' : undefined,
+          }}
+          styles={{
+            body: {
+              padding: flushTable && !isStateFallback ? 0 : 12,
+              flex: '1 1 0%',
+              display: 'flex',
+              flexDirection: 'column',
+              minWidth: 0,
+              minHeight: 0,
+              overflow: flushTable ? 'hidden' : undefined,
+            },
+          }}
         >
           <PageState {...pageState}>{table}</PageState>
         </Card>
@@ -138,6 +165,7 @@ export function WorkspaceList({
         <div
           data-region="pagination"
           style={{
+            flex: '0 0 auto',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',

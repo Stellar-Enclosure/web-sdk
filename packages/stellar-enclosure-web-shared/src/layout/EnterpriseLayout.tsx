@@ -51,7 +51,7 @@ export const EnterpriseLayout = ({config, children}: EnterpriseLayoutProps) => {
   }, [selection.ancestorKeys])
 
   const mainColumn = (
-    <Layout style={{minWidth: 0, flex: '1 1 auto', height: contentMode ? '100%' : undefined}}>
+    <Layout style={{minWidth: 0, minHeight: 0, flex: '1 1 auto', height: '100%', overflow: 'hidden'}}>
       <Layout.Content
         style={{
           flex: '1 1 auto',
@@ -60,7 +60,7 @@ export const EnterpriseLayout = ({config, children}: EnterpriseLayoutProps) => {
           minWidth: 0,
           minHeight: 0,
           overflowX: 'hidden',
-          overflowY: contentMode ? 'auto' : undefined,
+          overflowY: 'auto',
           padding: contentMode ? (screens.md ? 16 : 12) : (screens.md ? 24 : 12),
           ...config.contentStyle,
         }}
@@ -77,7 +77,12 @@ export const EnterpriseLayout = ({config, children}: EnterpriseLayoutProps) => {
     <Layout
       data-layout-mode={layoutMode}
       data-workbench-overlay-root={contentMode ? 'true' : undefined}
-      style={{minHeight: contentMode ? 0 : '100vh', height: contentMode ? '100%' : undefined}}
+      style={{
+        minHeight: contentMode ? 0 : '100vh',
+        height: contentMode ? '100%' : '100vh',
+        maxHeight: contentMode ? '100%' : '100vh',
+        overflow: 'hidden',
+      }}
     >
       {!hideHeader && (
         <EnterpriseHeader
@@ -90,7 +95,7 @@ export const EnterpriseLayout = ({config, children}: EnterpriseLayoutProps) => {
           onOpenNavigation={() => setDrawerOpen(true)}
         />
       )}
-      <Layout hasSider={full && showNavigation} style={{minHeight: 0, flex: '1 1 auto'}}>
+      <Layout hasSider={full && showNavigation} style={{minHeight: 0, flex: '1 1 auto', overflow: 'hidden'}}>
         {showNavigation && (
           <EnterpriseSidebar
             items={navigation}

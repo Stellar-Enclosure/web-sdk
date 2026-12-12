@@ -49,6 +49,20 @@ export {
   type PureDateValidationResult,
 } from './components/WorkspaceList'
 export {
+  WorkspaceTable,
+  WorkspaceEllipsisText,
+  WorkspaceOverflowTags,
+  WorkspaceActionBar,
+  compareWorkspaceCellValues,
+  type WorkspaceTableProps,
+  type WorkspaceTableColumn,
+  type WorkspaceColumnFilterOption,
+  type WorkspaceEllipsisTextProps,
+  type WorkspaceOverflowTagsProps,
+  type WorkspaceOverflowTagItem,
+  type WorkspaceActionBarProps,
+} from './components/WorkspaceTable'
+export {
   ListColumnSelector, ListColumnSettings, type ListColumnOption, type ListColumnSelection,
   type ListColumnLabels, type ListColumnSelectorProps, type ListColumnSettingsProps,
 } from './components/ListColumnSettings'
