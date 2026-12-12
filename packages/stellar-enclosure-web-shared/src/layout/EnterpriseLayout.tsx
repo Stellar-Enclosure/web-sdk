@@ -55,6 +55,8 @@ export const EnterpriseLayout = ({config, children}: EnterpriseLayoutProps) => {
       <Layout.Content
         style={{
           flex: '1 1 auto',
+          display: 'flex',
+          flexDirection: 'column',
           minWidth: 0,
           minHeight: 0,
           overflowX: 'hidden',

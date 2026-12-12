@@ -10,6 +10,7 @@ export type WorkspaceListPagination =
       readonly total: number
       readonly onChange: (page: number, pageSize: number) => void
       readonly showSizeChanger?: boolean
+      readonly showQuickJumper?: boolean
       readonly pageSizeOptions?: readonly number[]
     }
   | {
@@ -82,11 +83,12 @@ export function WorkspaceList({
     <section
       aria-label={ariaLabel}
       style={{
+        flex: '1 1 auto',
         display: 'flex',
         flexDirection: 'column',
         gap: 12,
         minWidth: 0,
-        minHeight: 0,
+        minHeight: 'calc(100vh - 140px)',
         height: '100%',
       }}
     >
@@ -115,13 +117,19 @@ export function WorkspaceList({
         data-region="table"
         style={{
           flex: '1 1 auto',
+          display: 'flex',
+          flexDirection: 'column',
           minWidth: 0,
           minHeight: 0,
           overflowX: 'auto',
           overflowY: 'auto',
         }}
       >
-        <Card size="small" styles={{ body: { padding: 12 } }}>
+        <Card
+          size="small"
+          style={{ flex: '1 1 auto', display: 'flex', flexDirection: 'column' }}
+          styles={{ body: { padding: 12, flex: '1 1 auto', display: 'flex', flexDirection: 'column' } }}
+        >
           <PageState {...pageState}>{table}</PageState>
         </Card>
       </div>
@@ -134,7 +142,8 @@ export function WorkspaceList({
             alignItems: 'center',
             justifyContent: 'space-between',
             flexWrap: 'wrap',
-            gap: 8,
+            gap: 12,
+            paddingTop: 4,
           }}
         >
           <div>{footer}</div>
@@ -142,11 +151,12 @@ export function WorkspaceList({
             <Pagination
               current={pagination.current}
               pageSize={pagination.pageSize}
-              total={pagination.total}
+              total={Math.max(pagination.total, 0)}
               onChange={pagination.onChange}
-              showSizeChanger={pagination.showSizeChanger ?? false}
-              pageSizeOptions={pagination.pageSizeOptions ? [...pagination.pageSizeOptions] : undefined}
-              size="small"
+              showSizeChanger={pagination.showSizeChanger ?? true}
+              showQuickJumper={pagination.showQuickJumper ?? true}
+              hideOnSinglePage={false}
+              pageSizeOptions={pagination.pageSizeOptions ? [...pagination.pageSizeOptions] : [10, 20, 50, 100]}
             />
           )}
           {pagination?.mode === 'cursor' && (

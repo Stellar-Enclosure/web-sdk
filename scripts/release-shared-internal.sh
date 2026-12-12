@@ -5,7 +5,10 @@ umask 077
 : "${CI_PROJECT_DIR:?}" "${CI_COMMIT_SHA:?}" "${INTERNAL_CA_CRT:?}"
 : "${CNPL_NEXUS_USERNAME:?}" "${CNPL_NEXUS_PASSWORD:?}"
 : "${NEXUS_PUBLISHER_USER:?}" "${NEXUS_PUBLISHER_PASSWORD:?}"
-test "${CI_PROJECT_PATH:-}" = stellar-enclosure/web-sdk
+case "${CI_PROJECT_PATH:-}" in
+  stellar-enclosure/web-sdk|stellar-enclosure/foundation/stellar-web-sdk|stellar-enclosure/foundation/web-sdk) ;;
+  *) printf 'Unexpected CI_PROJECT_PATH: %s\n' "${CI_PROJECT_PATH:-}" >&2; exit 1 ;;
+esac
 test "${CI_COMMIT_BRANCH:-}" = dev
 test "${CI_COMMIT_REF_PROTECTED:-}" = true
 test -r "$INTERNAL_CA_CRT"
@@ -14,9 +17,9 @@ test "$(git rev-parse HEAD)" = "$CI_COMMIT_SHA"
 test -z "$(git status --porcelain)"
 
 shared_package=@stellar-enclosure/stellar-enclosure-web-shared
-shared_version=0.1.12
+shared_version=0.1.13
 react_package=@stellar-enclosure/stellar-enclosure-tianquan-jianshen-react-sdk
-react_version=0.1.6
+react_version=0.1.7
 node --input-type=commonjs - "$shared_package" "$shared_version" "$react_package" "$react_version" <<'NODE'
 const [sharedName, sharedVersion, reactName, reactVersion] = process.argv.slice(2)
 const lock = require('./package-lock.json')
