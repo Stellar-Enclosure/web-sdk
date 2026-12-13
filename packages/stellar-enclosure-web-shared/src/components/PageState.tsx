@@ -1,5 +1,5 @@
 import { Alert, Button, Empty, Skeleton, Space } from 'antd'
-import type { ReactNode } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
 import { ApiError, classifyApiError } from '../api/errors'
 import { useT } from '../i18n'
 
@@ -12,6 +12,18 @@ export interface PageStateProps {
   readonly showPartial?: boolean
   readonly onRetry?: () => void
   readonly children: ReactNode
+}
+
+const CENTER_FILL_STYLE: CSSProperties = {
+  flex: '1 1 0%',
+  width: '100%',
+  height: '100%',
+  minHeight: 180,
+  display: 'flex',
+  flexDirection: 'column',
+  alignItems: 'center',
+  justifyContent: 'center',
+  padding: 24,
 }
 
 export const PageState = ({
@@ -27,7 +39,13 @@ export const PageState = ({
   const t = useT()
 
   if (loading) {
-    return skeleton ?? <Skeleton active paragraph={{ rows: 5 }} />
+    return (
+      <div style={CENTER_FILL_STYLE}>
+        <div style={{ width: '100%', maxWidth: 720 }}>
+          {skeleton ?? <Skeleton active paragraph={{ rows: 5 }} />}
+        </div>
+      </div>
+    )
   }
 
   if (error !== null && error !== undefined) {
@@ -42,17 +60,34 @@ export const PageState = ({
         message={showPartial ? `${t('page.partial', '部分数据加载失败')}: ${errorTitle}` : errorTitle}
         description={error instanceof ApiError && error.decisionId ? `${t('page.decisionId', '决策编号')}: ${error.decisionId}` : undefined}
         action={onRetry ? <Button size="small" onClick={onRetry}>{t('retry', '重试')}</Button> : undefined}
-        style={{ marginBottom: showPartial ? 16 : 0 }}
+        style={{ marginBottom: showPartial ? 12 : 0 }}
       />
     )
     if (showPartial) {
-      return <Space direction="vertical" style={{ width: '100%' }}>{banner}{children}</Space>
+      return (
+        <div style={{ flex: '1 1 0%', display: 'flex', flexDirection: 'column', minHeight: 0, width: '100%' }}>
+          <div style={{ flex: '0 0 auto', padding: '8px 12px 0' }}>
+            <Space direction="vertical" style={{ width: '100%' }}>{banner}</Space>
+          </div>
+          <div style={{ flex: '1 1 0%', display: 'flex', flexDirection: 'column', minHeight: 0, width: '100%' }}>
+            {children}
+          </div>
+        </div>
+      )
     }
-    return banner
+    return (
+      <div style={CENTER_FILL_STYLE}>
+        <div style={{ width: '100%', maxWidth: 640 }}>{banner}</div>
+      </div>
+    )
   }
 
   if (empty) {
-    return <Empty description={emptyDescription ?? t('empty', '暂无数据')} />
+    return (
+      <div style={CENTER_FILL_STYLE}>
+        <Empty description={emptyDescription ?? t('empty', '暂无数据')} />
+      </div>
+    )
   }
 
   return children

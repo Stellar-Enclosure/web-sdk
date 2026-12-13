@@ -43,9 +43,12 @@ export { AppErrorBoundary, type AppErrorBoundaryProps } from './components/AppEr
 export { PageTemplate, type PageTemplateProps, type BreadcrumbItem } from './components/PageTemplate'
 export {
   WorkspaceList,
+  WorkspaceSearchBar,
+  buildWorkspacePageItems,
   validatePureDateRange,
   type WorkspaceListProps,
   type WorkspaceListPagination,
+  type WorkspaceListSearchConfig,
   type PureDateValidationResult,
 } from './components/WorkspaceList'
 export {
@@ -62,6 +65,23 @@ export {
   type WorkspaceOverflowTagItem,
   type WorkspaceActionBarProps,
 } from './components/WorkspaceTable'
+export {
+  WORKSPACE_FILTER_OPERATORS,
+  WORKSPACE_FIELD_TYPE_LABELS,
+  evaluateWorkspaceColumnFilter,
+  inferColumnFieldType,
+  isWorkspaceFilterRuleActive,
+  serializeFilterRule,
+  deserializeFilterRule,
+  type WorkspaceColumnFieldType,
+  type WorkspaceColumnFilterRule,
+  type WorkspaceFilterOperator,
+  type WorkspaceFilterOpMeta,
+  type TextFilterOp,
+  type NumberFilterOp,
+  type EnumFilterOp,
+  type DatetimeFilterOp,
+} from './components/columnFilterRules'
 export {
   ListColumnSelector, ListColumnSettings, type ListColumnOption, type ListColumnSelection,
   type ListColumnLabels, type ListColumnSelectorProps, type ListColumnSettingsProps,

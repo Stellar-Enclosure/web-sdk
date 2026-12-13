@@ -1,5 +1,5 @@
-import { SearchOutlined } from '@ant-design/icons'
-import { Button, Input, Popover, Space, Table, Tag, Tooltip, Typography } from 'antd'
+import { FilterFilled, FilterOutlined } from '@ant-design/icons'
+import { Button, Checkbox, Input, Popover, Space, Table, Tag, Tooltip, Typography } from 'antd'
 import type { TableColumnType, TableProps } from 'antd'
 import {
   useCallback,
@@ -12,6 +12,19 @@ import {
   type MouseEvent,
   type ReactNode,
 } from 'react'
+import {
+  WORKSPACE_FIELD_TYPE_LABELS,
+  WORKSPACE_FILTER_OPERATORS,
+  deserializeFilterRule,
+  evaluateWorkspaceColumnFilter,
+  inferColumnFieldType,
+  isWorkspaceFilterRuleActive,
+  serializeFilterRule,
+  type TextFilterOp,
+  type WorkspaceColumnFieldType,
+  type WorkspaceColumnFilterRule,
+  type WorkspaceFilterOperator,
+} from './columnFilterRules'
 
 const WORKSPACE_TABLE_STYLE_ID = 'se-workspace-table-global-style'
 
@@ -22,7 +35,7 @@ const WORKSPACE_TABLE_CSS = `
   height: 100%;
 }
 .se-workspace-table-wrap {
-  flex: 1 1 auto;
+  flex: 1 1 0%;
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -30,41 +43,166 @@ const WORKSPACE_TABLE_CSS = `
   min-width: 0;
   min-height: 180px;
   overflow: hidden;
+  background: #FFFFFF;
 }
 .se-workspace-table-wrap .ant-table-wrapper,
 .se-workspace-table-wrap .ant-spin-nested-loading,
 .se-workspace-table-wrap .ant-spin-container,
 .se-workspace-table-wrap .ant-table,
 .se-workspace-table-wrap .ant-table-container {
-  flex: 1 1 auto;
+  flex: 1 1 0%;
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  height: 100%;
 }
 .se-workspace-table-wrap .ant-table-header {
   flex: 0 0 auto;
   overflow: hidden !important;
 }
 .se-workspace-table-wrap .ant-table-body {
-  flex: 1 1 auto;
-  min-height: 0;
+  flex: 1 1 0%;
+  min-height: var(--se-table-body-h, 200px) !important;
+  height: var(--se-table-body-h, 100%) !important;
+  max-height: var(--se-table-body-h, 100%) !important;
   overflow-x: auto !important;
   overflow-y: auto !important;
+  background: #FFFFFF;
 }
-.se-workspace-table-wrap .ant-table-thead > tr > th,
-.se-workspace-table-wrap .ant-table-tbody > tr > td {
+.se-workspace-table-wrap .ant-table-placeholder > td {
+  border-bottom: none !important;
+  height: calc(var(--se-table-body-h, 240px) - 8px);
+  vertical-align: middle;
+}
+.se-workspace-table-wrap .ant-table-thead > tr > th {
+  background: #F5F7FB !important;
+  color: #334155;
+  font-weight: 600;
+  font-size: 12.5px;
+  height: 38px;
+  padding-top: 6px !important;
+  padding-bottom: 6px !important;
   white-space: nowrap;
   vertical-align: middle;
 }
 .se-workspace-table-wrap .ant-table-tbody > tr > td {
-  height: 46px;
-  padding-top: 8px !important;
-  padding-bottom: 8px !important;
+  height: 40px;
+  padding-top: 6px !important;
+  padding-bottom: 6px !important;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.se-workspace-table-wrap .ant-table-tbody > tr:hover > td {
+  background: #F5F8FF !important;
 }
 .se-workspace-table-mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 12px;
+}
+.se-col-filter-panel {
+  width: 280px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: #FFFFFF;
+}
+.se-col-filter-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid #EEF2F7;
+}
+.se-col-filter-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #18253C;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.se-col-filter-badge {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #EAF0FD;
+  color: #315ACB;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+.se-col-filter-select {
+  width: 100%;
+  height: 28px;
+  border: 1px solid #D9E2EC;
+  border-radius: 4px;
+  padding: 0 8px;
+  font-size: 12.5px;
+  color: #18253C;
+  background: #FFFFFF;
+  outline: none;
+}
+.se-col-filter-select:focus {
+  border-color: #315ACB;
+}
+.se-col-filter-date {
+  width: 100%;
+  height: 28px;
+  border: 1px solid #D9E2EC;
+  border-radius: 4px;
+  padding: 0 8px;
+  font-size: 12.5px;
+  color: #18253C;
+  background: #FFFFFF;
+  outline: none;
+}
+.se-col-filter-date:focus {
+  border-color: #315ACB;
+}
+.se-col-filter-enum-list {
+  max-height: 164px;
+  overflow-y: auto;
+  border: 1px solid #EEF2F7;
+  border-radius: 4px;
+  padding: 4px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.se-col-filter-enum-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.se-col-filter-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.se-col-filter-preset-btn {
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid #E3E8F1;
+  background: #F8FAFD;
+  color: #334155;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.se-col-filter-preset-btn:hover {
+  border-color: #315ACB;
+  color: #315ACB;
+}
+.se-col-filter-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 6px;
+  border-top: 1px solid #EEF2F7;
 }
 `
 
@@ -309,7 +447,8 @@ export interface WorkspaceTableColumn<RecordType extends object> extends TableCo
   readonly isAction?: boolean
   readonly sortable?: boolean
   readonly sortValue?: (record: RecordType) => string | number | boolean | null | undefined
-  readonly columnFilter?: 'none' | 'search' | 'select'
+  readonly fieldType?: WorkspaceColumnFieldType
+  readonly columnFilter?: 'none' | 'search' | 'select' | 'rule'
   readonly filterOptions?: readonly WorkspaceColumnFilterOption[]
   readonly filterValue?: (
     record: RecordType,
@@ -326,7 +465,7 @@ export interface WorkspaceTableProps<RecordType extends object>
   readonly minScrollX?: number | string
 }
 
-function extractByDataIndex(record: unknown, dataIndex: TableColumnType<any>['dataIndex']): unknown {
+function extractByDataIndex(record: unknown, dataIndex: TableColumnType<Record<string, unknown>>['dataIndex']): unknown {
   if (!record || typeof record !== 'object' || dataIndex === undefined || dataIndex === null) {
     return undefined
   }
@@ -356,17 +495,375 @@ export function compareWorkspaceCellValues(aRaw: unknown, bRaw: unknown): number
   return String(aRaw).localeCompare(String(bRaw), 'zh-CN', { numeric: true, sensitivity: 'base' })
 }
 
+function formatUtcDateOffset(daysOffset: number): string {
+  const d = new Date()
+  d.setUTCDate(d.getUTCDate() + daysOffset)
+  return d.toISOString().slice(0, 10)
+}
+
+interface RuleFilterDropdownProps {
+  readonly titleLabel: string
+  readonly fieldType: WorkspaceColumnFieldType
+  readonly selectedKeys: readonly Key[]
+  readonly setSelectedKeys: (keys: Key[]) => void
+  readonly confirm: () => void
+  readonly clearFilters?: () => void
+  readonly filterOptions?: readonly WorkspaceColumnFilterOption[]
+  readonly sampleValues: readonly unknown[]
+}
+
+function RuleFilterDropdown({
+  titleLabel,
+  fieldType,
+  selectedKeys,
+  setSelectedKeys,
+  confirm,
+  clearFilters,
+  filterOptions,
+  sampleValues,
+}: RuleFilterDropdownProps) {
+  const ops = WORKSPACE_FILTER_OPERATORS[fieldType]
+  const parsedExisting = deserializeFilterRule(selectedKeys[0])
+
+  const defaultRule: WorkspaceColumnFilterRule = {
+    type: fieldType,
+    op: ops[0]!.value,
+    val: '',
+    val2: '',
+    logic: 'AND',
+    op2: '',
+    valB: '',
+    selectedValues: [],
+  }
+
+  const rule: WorkspaceColumnFilterRule =
+    parsedExisting && parsedExisting.type === fieldType ? parsedExisting : defaultRule
+
+  const updateRule = (patch: Partial<WorkspaceColumnFilterRule>) => {
+    const next: WorkspaceColumnFilterRule = { ...rule, ...patch, type: fieldType }
+    if (isWorkspaceFilterRuleActive(next) || next.op !== ops[0]!.value || next.op2) {
+      setSelectedKeys([serializeFilterRule(next)])
+    } else {
+      setSelectedKeys([])
+    }
+  }
+
+  const applyAndConfirm = () => {
+    if (isWorkspaceFilterRuleActive(rule)) {
+      setSelectedKeys([serializeFilterRule(rule)])
+    } else {
+      clearFilters?.()
+      setSelectedKeys([])
+    }
+    confirm()
+  }
+
+  const opMeta = ops.find((o) => o.value === rule.op) ?? ops[0]!
+
+  const numericBounds = useMemo(() => {
+    if (fieldType !== 'number') return null
+    const nums = sampleValues
+      .map((v) => Number(Array.isArray(v) ? v.length : v))
+      .filter((n) => !Number.isNaN(n))
+    if (nums.length === 0) return null
+    return { min: Math.min(...nums), max: Math.max(...nums) }
+  }, [fieldType, sampleValues])
+
+  const enumCounts = useMemo(() => {
+    if (fieldType !== 'enum') return new Map<string, number>()
+    const counts = new Map<string, number>()
+    for (const raw of sampleValues) {
+      const items = Array.isArray(raw) ? raw : [raw]
+      for (const item of items) {
+        const key = String(item ?? '')
+        counts.set(key, (counts.get(key) ?? 0) + 1)
+      }
+    }
+    return counts
+  }, [fieldType, sampleValues])
+
+  const resolvedEnumOptions = useMemo<readonly WorkspaceColumnFilterOption[]>(() => {
+    if (filterOptions && filterOptions.length > 0) return filterOptions
+    const seen = new Set<string>()
+    const out: WorkspaceColumnFilterOption[] = []
+    for (const raw of sampleValues) {
+      const items = Array.isArray(raw) ? raw : [raw]
+      for (const item of items) {
+        const str = String(item ?? '').trim()
+        if (str && !seen.has(str)) {
+          seen.add(str)
+          out.push({ label: str, value: str })
+        }
+      }
+    }
+    return out
+  }, [filterOptions, sampleValues])
+
+  const op2Meta =
+    fieldType === 'text' && rule.op2
+      ? WORKSPACE_FILTER_OPERATORS.text.find((o) => o.value === rule.op2)
+      : undefined
+
+  return (
+    <div className="se-col-filter-panel" onKeyDown={(e) => e.stopPropagation()}>
+      <div className="se-col-filter-head">
+        <span className="se-col-filter-title">{titleLabel}</span>
+        <span className="se-col-filter-badge">{WORKSPACE_FIELD_TYPE_LABELS[fieldType]}</span>
+      </div>
+
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11.5, color: '#64748B' }}>
+        <span>筛选规则</span>
+        {numericBounds && (
+          <span className="se-workspace-table-mono">
+            {numericBounds.min} ~ {numericBounds.max}
+          </span>
+        )}
+        {fieldType === 'enum' && !opMeta.unary && (
+          <Space size={4}>
+            <Button
+              type="link"
+              size="small"
+              style={{ padding: 0, height: 'auto', fontSize: 11.5 }}
+              onClick={() => updateRule({ selectedValues: resolvedEnumOptions.map((o) => String(o.value)) })}
+            >
+              全选
+            </Button>
+            <Button
+              type="link"
+              size="small"
+              style={{ padding: 0, height: 'auto', fontSize: 11.5 }}
+              onClick={() => updateRule({ selectedValues: [] })}
+            >
+              清空
+            </Button>
+          </Space>
+        )}
+      </div>
+
+      <select
+        aria-label={`${titleLabel}筛选规则`}
+        className="se-col-filter-select"
+        value={rule.op}
+        onChange={(e) => updateRule({ op: e.target.value as WorkspaceFilterOperator })}
+      >
+        {ops.map((opt) => (
+          <option key={opt.value} value={opt.value}>
+            {opt.label}
+          </option>
+        ))}
+      </select>
+
+      {fieldType === 'text' && !opMeta.unary && (
+        <Input
+          size="small"
+          aria-label={`筛选${titleLabel}`}
+          placeholder={`输入 ${titleLabel}`}
+          value={rule.val ?? ''}
+          onChange={(e) => updateRule({ val: e.target.value })}
+          onPressEnter={applyAndConfirm}
+          allowClear
+        />
+      )}
+
+      {fieldType === 'text' && (
+        <>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: '#64748B' }}>
+            <span>组合条件：</span>
+            <Button
+              size="small"
+              type={(rule.logic ?? 'AND') === 'AND' ? 'primary' : 'default'}
+              style={{ height: 22, padding: '0 8px', fontSize: 11.5 }}
+              onClick={() => updateRule({ logic: 'AND' })}
+            >
+              且
+            </Button>
+            <Button
+              size="small"
+              type={rule.logic === 'OR' ? 'primary' : 'default'}
+              style={{ height: 22, padding: '0 8px', fontSize: 11.5 }}
+              onClick={() => updateRule({ logic: 'OR' })}
+            >
+              或
+            </Button>
+          </div>
+          <select
+            aria-label={`${titleLabel}第二规则`}
+            className="se-col-filter-select"
+            value={rule.op2 ?? ''}
+            onChange={(e) => updateRule({ op2: e.target.value as TextFilterOp | '' })}
+          >
+            <option value="">— 无第二条件 —</option>
+            {WORKSPACE_FILTER_OPERATORS.text.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+          {rule.op2 && !op2Meta?.unary && (
+            <Input
+              size="small"
+              aria-label={`筛选${titleLabel}第二条件`}
+              placeholder="输入第二条件内容"
+              value={rule.valB ?? ''}
+              onChange={(e) => updateRule({ valB: e.target.value })}
+              onPressEnter={applyAndConfirm}
+              allowClear
+            />
+          )}
+        </>
+      )}
+
+      {fieldType === 'number' && !opMeta.unary && (
+        opMeta.range ? (
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr auto 1fr', alignItems: 'center', gap: 6 }}>
+            <Input
+              size="small"
+              type="number"
+              aria-label={`筛选${titleLabel}最小值`}
+              placeholder="最小值"
+              value={rule.val ?? ''}
+              onChange={(e) => updateRule({ val: e.target.value })}
+              onPressEnter={applyAndConfirm}
+            />
+            <span style={{ color: '#94A3B8' }}>~</span>
+            <Input
+              size="small"
+              type="number"
+              aria-label={`筛选${titleLabel}最大值`}
+              placeholder="最大值"
+              value={rule.val2 ?? ''}
+              onChange={(e) => updateRule({ val2: e.target.value })}
+              onPressEnter={applyAndConfirm}
+            />
+          </div>
+        ) : (
+          <Input
+            size="small"
+            type="number"
+            aria-label={`筛选${titleLabel}`}
+            placeholder={`输入 ${titleLabel} 数值`}
+            value={rule.val ?? ''}
+            onChange={(e) => updateRule({ val: e.target.value })}
+            onPressEnter={applyAndConfirm}
+          />
+        )
+      )}
+
+      {fieldType === 'enum' && !opMeta.unary && (
+        <div className="se-col-filter-enum-list">
+          {resolvedEnumOptions.map((opt) => {
+            const valStr = String(opt.value)
+            const checked = (rule.selectedValues ?? []).includes(valStr)
+            return (
+              <div key={valStr} className="se-col-filter-enum-row">
+                <Checkbox
+                  checked={checked}
+                  onChange={(e) => {
+                    const nextSet = new Set(rule.selectedValues ?? [])
+                    if (e.target.checked) nextSet.add(valStr)
+                    else nextSet.delete(valStr)
+                    updateRule({ selectedValues: [...nextSet] })
+                  }}
+                >
+                  {opt.label}
+                </Checkbox>
+                <span className="se-workspace-table-mono" style={{ color: '#94A3B8' }}>
+                  {enumCounts.get(valStr) ?? 0}
+                </span>
+              </div>
+            )
+          })}
+        </div>
+      )}
+
+      {fieldType === 'datetime' && !opMeta.unary && (
+        <>
+          <div className="se-col-filter-presets">
+            <button
+              type="button"
+              className="se-col-filter-preset-btn"
+              onClick={() => {
+                const today = formatUtcDateOffset(0)
+                updateRule({ op: 'between', val: today, val2: today })
+              }}
+            >
+              今天
+            </button>
+            <button
+              type="button"
+              className="se-col-filter-preset-btn"
+              onClick={() => updateRule({ op: 'between', val: formatUtcDateOffset(-2), val2: formatUtcDateOffset(0) })}
+            >
+              近 3 天
+            </button>
+            <button
+              type="button"
+              className="se-col-filter-preset-btn"
+              onClick={() => updateRule({ op: 'between', val: formatUtcDateOffset(-6), val2: formatUtcDateOffset(0) })}
+            >
+              近 7 天
+            </button>
+          </div>
+          {opMeta.range ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <input
+                type="date"
+                aria-label={`筛选${titleLabel}起始日期`}
+                className="se-col-filter-date"
+                value={rule.val ?? ''}
+                onChange={(e) => updateRule({ val: e.target.value })}
+              />
+              <input
+                type="date"
+                aria-label={`筛选${titleLabel}结束日期`}
+                className="se-col-filter-date"
+                value={rule.val2 ?? ''}
+                onChange={(e) => updateRule({ val2: e.target.value })}
+              />
+            </div>
+          ) : (
+            <input
+              type="date"
+              aria-label={`筛选${titleLabel}`}
+              className="se-col-filter-date"
+              value={rule.val ?? ''}
+              onChange={(e) => updateRule({ val: e.target.value })}
+            />
+          )}
+        </>
+      )}
+
+      <div className="se-col-filter-foot">
+        <Button
+          size="small"
+          onClick={() => {
+            clearFilters?.()
+            setSelectedKeys([])
+            confirm()
+          }}
+        >
+          重置
+        </Button>
+        <Button type="primary" size="small" onClick={applyAndConfirm}>
+          筛选
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 export function WorkspaceTable<RecordType extends object>({
   columns,
   minScrollX = 'max-content',
   scroll,
-  size = 'middle',
+  size = 'small',
   ...restProps
 }: WorkspaceTableProps<RecordType>) {
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const [measuredBodyHeight, setMeasuredBodyHeight] = useState<number | undefined>(undefined)
 
-  const rowCount = restProps.dataSource?.length ?? 0
+  const dataSource = restProps.dataSource
+  const rowCount = dataSource?.length ?? 0
 
   useEffect(() => {
     const el = wrapRef.current
@@ -377,8 +874,8 @@ export function WorkspaceTable<RecordType extends object>({
       const totalHeight = el.clientHeight
       if (totalHeight <= 80) return
       const thead = el.querySelector('.ant-table-thead') as HTMLElement | null
-      const headerHeight = thead?.offsetHeight || 46
-      const nextBodyHeight = Math.max(140, Math.floor(totalHeight - headerHeight - 2))
+      const headerHeight = thead?.offsetHeight || 39
+      const nextBodyHeight = Math.max(160, Math.floor(totalHeight - headerHeight - 1))
       setMeasuredBodyHeight((prev) => (prev === nextBodyHeight ? prev : nextBodyHeight))
     }
 
@@ -400,11 +897,13 @@ export function WorkspaceTable<RecordType extends object>({
   }, [columns.length, rowCount])
 
   const normalizedColumns = useMemo<TableColumnType<RecordType>[]>(() => {
+    const rows = dataSource ?? []
     return columns.map((col, colIdx) => {
       const {
         isAction,
         sortable,
         sortValue,
+        fieldType,
         columnFilter,
         filterOptions,
         filterValue,
@@ -428,13 +927,20 @@ export function WorkspaceTable<RecordType extends object>({
         fixed: actionCol ? (fixed ?? 'right') : fixed,
       }
 
-      // 1. Built-in column sorting
+      const extractCell = (record: RecordType): unknown =>
+        filterValue ? filterValue(record) : extractByDataIndex(record, restCol.dataIndex as TableColumnType<Record<string, unknown>>['dataIndex'])
+
+      // 1. Built-in frontend sorting on every data column
       if (sorter !== undefined) {
         nextCol.sorter = sorter
       } else if (!actionCol && sortable !== false && (sortValue !== undefined || restCol.dataIndex !== undefined)) {
         nextCol.sorter = (a: RecordType, b: RecordType) => {
-          const av = sortValue ? sortValue(a) : extractByDataIndex(a, restCol.dataIndex)
-          const bv = sortValue ? sortValue(b) : extractByDataIndex(b, restCol.dataIndex)
+          const av = sortValue
+            ? sortValue(a)
+            : extractByDataIndex(a, restCol.dataIndex as TableColumnType<Record<string, unknown>>['dataIndex'])
+          const bv = sortValue
+            ? sortValue(b)
+            : extractByDataIndex(b, restCol.dataIndex as TableColumnType<Record<string, unknown>>['dataIndex'])
           return compareWorkspaceCellValues(
             Array.isArray(av) ? av.length : av,
             Array.isArray(bv) ? bv.length : bv,
@@ -442,75 +948,58 @@ export function WorkspaceTable<RecordType extends object>({
         }
       }
 
-      // 2. Built-in column filtering (select options or keyword search)
+      // 2. Built-in field-type-aware frontend column filtering
       if (filters !== undefined || filterDropdown !== undefined) {
         nextCol.filters = filters
         nextCol.filterDropdown = filterDropdown
         nextCol.onFilter = onFilter
-      } else if (!actionCol && columnFilter !== 'none') {
-        const resolvedMode =
-          columnFilter ??
-          (filterOptions && filterOptions.length > 0
-            ? 'select'
-            : filterValue !== undefined || restCol.dataIndex !== undefined
-              ? 'search'
-              : 'none')
+      } else if (
+        !actionCol &&
+        columnFilter !== 'none' &&
+        (filterOptions?.length || filterValue !== undefined || restCol.dataIndex !== undefined)
+      ) {
+        const sampleValues = rows.map((r) => extractCell(r))
+        const resolvedFieldType: WorkspaceColumnFieldType =
+          fieldType ??
+          (columnFilter === 'select'
+            ? 'enum'
+            : inferColumnFieldType(restCol.title, restCol.dataIndex, Boolean(filterOptions && filterOptions.length > 0), sampleValues))
 
-        if (resolvedMode === 'select' && filterOptions && filterOptions.length > 0) {
-          nextCol.filters = filterOptions.map((opt) => ({ text: opt.label, value: opt.value }))
-          nextCol.onFilter =
-            onFilter ??
-            ((val, record) => {
-              const raw = filterValue ? filterValue(record) : extractByDataIndex(record, restCol.dataIndex)
-              if (Array.isArray(raw)) {
-                return raw.some((item) => String(item) === String(val))
-              }
-              return String(raw ?? '') === String(val)
-            })
-        } else if (resolvedMode === 'search' && (filterValue !== undefined || restCol.dataIndex !== undefined)) {
-          const titleLabel = typeof restCol.title === 'string' ? restCol.title : '当前列'
-          nextCol.filterDropdown = ({ setSelectedKeys, selectedKeys, confirm, clearFilters }) => (
-            <div style={{ padding: 8, width: 220 }} onKeyDown={(e) => e.stopPropagation()}>
-              <Input
-                aria-label={`筛选${titleLabel}`}
-                placeholder={`筛选 ${titleLabel}`}
-                value={String(selectedKeys[0] ?? '')}
-                onChange={(e) => setSelectedKeys(e.target.value ? [e.target.value] : [])}
-                onPressEnter={() => confirm()}
-                allowClear
-                style={{ marginBottom: 8, display: 'block' }}
-              />
-              <Space size={6} style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                <Button
-                  size="small"
-                  onClick={() => {
-                    clearFilters?.()
-                    confirm()
-                  }}
-                >
-                  重置
-                </Button>
-                <Button type="primary" size="small" icon={<SearchOutlined />} onClick={() => confirm()}>
-                  筛选
-                </Button>
-              </Space>
-            </div>
+        const titleLabel = typeof restCol.title === 'string' ? restCol.title : '当前列'
+
+        nextCol.filterDropdown = ({ setSelectedKeys, selectedKeys, confirm, clearFilters }) => (
+          <RuleFilterDropdown
+            titleLabel={titleLabel}
+            fieldType={resolvedFieldType}
+            selectedKeys={selectedKeys}
+            setSelectedKeys={setSelectedKeys}
+            confirm={() => confirm()}
+            clearFilters={clearFilters}
+            filterOptions={filterOptions}
+            sampleValues={sampleValues}
+          />
+        )
+        nextCol.filterIcon = (filtered: boolean) =>
+          filtered ? (
+            <FilterFilled style={{ color: '#315ACB' }} />
+          ) : (
+            <FilterOutlined style={{ color: '#94A3B8' }} />
           )
-          nextCol.filterIcon = (filtered: boolean) => (
-            <SearchOutlined style={{ color: filtered ? '#315ACB' : undefined }} />
-          )
-          nextCol.onFilter =
-            onFilter ??
-            ((val, record) => {
-              const needle = String(val ?? '').trim().toLowerCase()
-              if (!needle) return true
-              const raw = filterValue ? filterValue(record) : extractByDataIndex(record, restCol.dataIndex)
-              if (Array.isArray(raw)) {
-                return raw.some((item) => String(item ?? '').toLowerCase().includes(needle))
-              }
-              return String(raw ?? '').toLowerCase().includes(needle)
-            })
-        }
+        nextCol.onFilter =
+          onFilter ??
+          ((val, record) => {
+            const rule = deserializeFilterRule(val)
+            const raw = extractCell(record)
+            if (rule) {
+              return evaluateWorkspaceColumnFilter(raw, rule)
+            }
+            const needle = String(val ?? '').trim().toLowerCase()
+            if (!needle) return true
+            if (Array.isArray(raw)) {
+              return raw.some((item) => String(item ?? '').toLowerCase().includes(needle))
+            }
+            return String(raw ?? '').toLowerCase().includes(needle)
+          })
       }
 
       // 3. Unified single-line cell rendering
@@ -540,7 +1029,7 @@ export function WorkspaceTable<RecordType extends object>({
 
       return nextCol
     })
-  }, [columns])
+  }, [columns, dataSource])
 
   const resolvedScroll = useMemo<TableProps<RecordType>['scroll']>(() => {
     const x = scroll?.x ?? minScrollX
@@ -548,8 +1037,13 @@ export function WorkspaceTable<RecordType extends object>({
     return y !== undefined ? { ...scroll, x, y } : { ...scroll, x }
   }, [minScrollX, measuredBodyHeight, scroll])
 
+  const wrapStyle = useMemo<CSSProperties>(() => {
+    if (measuredBodyHeight === undefined) return {}
+    return { ['--se-table-body-h' as string]: `${measuredBodyHeight}px` }
+  }, [measuredBodyHeight])
+
   return (
-    <div ref={wrapRef} className="se-workspace-table-wrap" data-workspace-table="true">
+    <div ref={wrapRef} className="se-workspace-table-wrap" style={wrapStyle} data-workspace-table="true">
       <Table<RecordType>
         {...restProps}
         size={size}
