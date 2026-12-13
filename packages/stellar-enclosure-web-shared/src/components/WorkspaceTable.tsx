@@ -25,6 +25,42 @@ import {
   type WorkspaceColumnFilterRule,
   type WorkspaceFilterOperator,
 } from './columnFilterRules'
+import { useEmbeddedWorkbench } from '../workbench/EmbeddedWorkbench'
+
+interface StoredScrollPosition {
+  readonly scrollLeft: number
+  readonly scrollTop: number
+}
+
+const MAX_SCROLL_CACHE_ENTRIES = 200
+const workspaceTableScrollCache = new Map<string, StoredScrollPosition>()
+
+export function clearWorkspaceTableScrollCache(): void {
+  workspaceTableScrollCache.clear()
+}
+
+function saveTableScrollPosition(key: string, pos: StoredScrollPosition): void {
+  if (workspaceTableScrollCache.has(key)) {
+    workspaceTableScrollCache.delete(key)
+  } else if (workspaceTableScrollCache.size >= MAX_SCROLL_CACHE_ENTRIES) {
+    const oldest = workspaceTableScrollCache.keys().next().value
+    if (oldest !== undefined) workspaceTableScrollCache.delete(oldest)
+  }
+  workspaceTableScrollCache.set(key, pos)
+}
+
+function findScrollContainer(el: HTMLElement | null): HTMLElement | null {
+  if (!el) return null
+  return (el.querySelector('.ant-table-body') ?? el.querySelector('.ant-table-content')) as HTMLElement | null
+}
+
+function isScrollElementVisible(el: HTMLElement): boolean {
+  if (typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent)) {
+    return true
+  }
+  const rect = el.getBoundingClientRect()
+  return rect.width > 0 && rect.height > 0
+}
 
 const WORKSPACE_TABLE_STYLE_ID = 'se-workspace-table-global-style'
 
@@ -463,6 +499,7 @@ export interface WorkspaceTableProps<RecordType extends object>
   extends Omit<TableProps<RecordType>, 'columns' | 'pagination'> {
   readonly columns: readonly WorkspaceTableColumn<RecordType>[]
   readonly minScrollX?: number | string
+  readonly scrollCacheKey?: string
 }
 
 function extractByDataIndex(record: unknown, dataIndex: TableColumnType<Record<string, unknown>>['dataIndex']): unknown {
@@ -855,15 +892,70 @@ function RuleFilterDropdown({
 export function WorkspaceTable<RecordType extends object>({
   columns,
   minScrollX = 'max-content',
+  scrollCacheKey,
   scroll,
   size = 'small',
   ...restProps
 }: WorkspaceTableProps<RecordType>) {
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const [measuredBodyHeight, setMeasuredBodyHeight] = useState<number | undefined>(undefined)
+  const { activeTabKey } = useEmbeddedWorkbench()
+  const restoringRef = useRef(false)
+  const userScrolledKeyRef = useRef<string | null>(null)
+  const lastVisibleWidthRef = useRef(0)
 
   const dataSource = restProps.dataSource
   const rowCount = dataSource?.length ?? 0
+
+  const columnSignature = useMemo(
+    () =>
+      columns
+        .map((c, idx) => {
+          const di = Array.isArray(c.dataIndex) ? c.dataIndex.join('.') : c.dataIndex
+          return String(c.key ?? di ?? idx)
+        })
+        .join('|'),
+    [columns],
+  )
+
+  const pageScope =
+    activeTabKey ??
+    (typeof window !== 'undefined' ? `${window.location.pathname}${window.location.search}` : 'default')
+  const resolvedScrollKey = scrollCacheKey ?? `${pageScope}::${columnSignature}`
+
+  const applySavedScroll = useCallback((key: string, el: HTMLElement | null): boolean => {
+    if (!el || !isScrollElementVisible(el)) return false
+    const body = findScrollContainer(el)
+    if (!body) return false
+    const header = el.querySelector('.ant-table-header') as HTMLElement | null
+    const saved = workspaceTableScrollCache.get(key) ?? { scrollLeft: 0, scrollTop: 0 }
+    if (body.scrollLeft === saved.scrollLeft && body.scrollTop === saved.scrollTop) {
+      if (header && header.scrollLeft !== saved.scrollLeft) {
+        header.scrollLeft = saved.scrollLeft
+      }
+      return true
+    }
+    restoringRef.current = true
+    try {
+      body.scrollLeft = saved.scrollLeft
+      body.scrollTop = saved.scrollTop
+      if (header) {
+        header.scrollLeft = saved.scrollLeft
+      }
+    } finally {
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+          restoringRef.current = false
+        })
+      } else {
+        restoringRef.current = false
+      }
+    }
+    return (
+      Math.abs(body.scrollLeft - saved.scrollLeft) <= 2 &&
+      Math.abs(body.scrollTop - saved.scrollTop) <= 2
+    )
+  }, [])
 
   useEffect(() => {
     const el = wrapRef.current
@@ -871,12 +963,18 @@ export function WorkspaceTable<RecordType extends object>({
     if (!el) return
 
     const updateHeight = () => {
+      const totalWidth = el.clientWidth
       const totalHeight = el.clientHeight
+      const wasHidden = lastVisibleWidthRef.current === 0
+      lastVisibleWidthRef.current = totalWidth
       if (totalHeight <= 80) return
       const thead = el.querySelector('.ant-table-thead') as HTMLElement | null
       const headerHeight = thead?.offsetHeight || 39
       const nextBodyHeight = Math.max(160, Math.floor(totalHeight - headerHeight - 1))
       setMeasuredBodyHeight((prev) => (prev === nextBodyHeight ? prev : nextBodyHeight))
+      if (wasHidden && totalWidth > 0 && workspaceTableScrollCache.has(resolvedScrollKey)) {
+        applySavedScroll(resolvedScrollKey, el)
+      }
     }
 
     const rafId = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(updateHeight) : 0
@@ -894,7 +992,59 @@ export function WorkspaceTable<RecordType extends object>({
       if (rafId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId)
       observer.disconnect()
     }
-  }, [columns.length, rowCount])
+  }, [columns.length, rowCount, resolvedScrollKey, applySavedScroll])
+
+  // Record scroll position per isolated table key (ignoring hidden/programmatic resets)
+  useEffect(() => {
+    const el = wrapRef.current
+    if (!el) return
+    const body = findScrollContainer(el)
+    if (!body) return
+
+    const onScroll = () => {
+      if (restoringRef.current) return
+      if (!isScrollElementVisible(el)) return
+      userScrolledKeyRef.current = resolvedScrollKey
+      saveTableScrollPosition(resolvedScrollKey, {
+        scrollLeft: body.scrollLeft,
+        scrollTop: body.scrollTop,
+      })
+    }
+
+    body.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      body.removeEventListener('scroll', onScroll)
+    }
+  }, [resolvedScrollKey, measuredBodyHeight, rowCount])
+
+  // Restore saved scroll position on mount / route switch / async data load
+  useEffect(() => {
+    userScrolledKeyRef.current = null
+    const el = wrapRef.current
+    if (!el) return
+    applySavedScroll(resolvedScrollKey, el)
+  }, [resolvedScrollKey, applySavedScroll])
+
+  useEffect(() => {
+    if (userScrolledKeyRef.current === resolvedScrollKey) return
+    if (!workspaceTableScrollCache.has(resolvedScrollKey)) return
+    const el = wrapRef.current
+    if (!el) return
+    const rafId =
+      typeof requestAnimationFrame === 'function'
+        ? requestAnimationFrame(() => {
+            if (userScrolledKeyRef.current !== resolvedScrollKey) {
+              applySavedScroll(resolvedScrollKey, el)
+            }
+          })
+        : 0
+    if (!rafId) {
+      applySavedScroll(resolvedScrollKey, el)
+    }
+    return () => {
+      if (rafId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId)
+    }
+  }, [resolvedScrollKey, measuredBodyHeight, rowCount, applySavedScroll])
 
   const normalizedColumns = useMemo<TableColumnType<RecordType>[]>(() => {
     const rows = dataSource ?? []

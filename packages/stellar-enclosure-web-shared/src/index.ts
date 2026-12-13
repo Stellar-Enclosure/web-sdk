@@ -57,6 +57,7 @@ export {
   WorkspaceOverflowTags,
   WorkspaceActionBar,
   compareWorkspaceCellValues,
+  clearWorkspaceTableScrollCache,
   type WorkspaceTableProps,
   type WorkspaceTableColumn,
   type WorkspaceColumnFilterOption,

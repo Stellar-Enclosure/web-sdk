@@ -6,6 +6,7 @@ import { evaluateWorkspaceColumnFilter, inferColumnFieldType } from './columnFil
 import {
   WorkspaceOverflowTags,
   WorkspaceTable,
+  clearWorkspaceTableScrollCache,
   compareWorkspaceCellValues,
   type WorkspaceTableColumn,
 } from './WorkspaceTable'
@@ -43,6 +44,7 @@ const DEMO_ROWS: DemoRow[] = [
 
 afterEach(() => {
   cleanup()
+  clearWorkspaceTableScrollCache()
   vi.restoreAllMocks()
 })
 
@@ -166,6 +168,72 @@ describe('WorkspaceTable unified global table contract', () => {
     expect(inferColumnFieldType('耗时(ms)', 'latencyMs', false, [120, 450])).toBe('number')
     expect(inferColumnFieldType('更新时间', 'updatedAt', false, ['2026-12-13 10:00:00'])).toBe('datetime')
     expect(inferColumnFieldType('名称', 'name', false, ['星垣'])).toBe('text')
+  })
+
+  it('persists horizontal and vertical scroll positions independently per table/route without cross-table interference', () => {
+    const columns: WorkspaceTableColumn<DemoRow>[] = [
+      { title: '名称', dataIndex: 'name', width: 200 },
+      { title: '编码', dataIndex: 'code', width: 200 },
+    ]
+
+    // 1. Mount Page A table and scroll to the far right (scrollLeft=240, scrollTop=80)
+    const viewA = render(
+      <AdminThemeProvider>
+        <WorkspaceTable<DemoRow>
+          rowKey="id"
+          scrollCacheKey="/iam/users::table"
+          scroll={{ x: 800, y: 300 }}
+          dataSource={DEMO_ROWS}
+          columns={columns}
+        />
+      </AdminThemeProvider>,
+    )
+    const bodyA = viewA.container.querySelector('.ant-table-body') as HTMLElement
+    expect(bodyA).not.toBeNull()
+    bodyA.scrollLeft = 240
+    bodyA.scrollTop = 80
+    fireEvent.scroll(bodyA)
+    viewA.unmount()
+
+    // 2. Mount Page B table (different route key) and scroll it to the far left (0, 0)
+    const viewB = render(
+      <AdminThemeProvider>
+        <WorkspaceTable<DemoRow>
+          rowKey="id"
+          scrollCacheKey="/iam/staffs::table"
+          scroll={{ x: 800, y: 300 }}
+          dataSource={DEMO_ROWS}
+          columns={columns}
+        />
+      </AdminThemeProvider>,
+    )
+    const bodyB = viewB.container.querySelector('.ant-table-body') as HTMLElement
+    expect(bodyB.scrollLeft).toBe(0)
+    expect(bodyB.scrollTop).toBe(0)
+    bodyB.scrollLeft = 0
+    bodyB.scrollTop = 0
+    fireEvent.scroll(bodyB)
+    viewB.unmount()
+
+    // 3. Remount Page A table -> must restore Page A's own scroll position (240, 80), unaffected by Page B
+    const viewA2 = render(
+      <AdminThemeProvider>
+        <WorkspaceTable<DemoRow>
+          rowKey="id"
+          scrollCacheKey="/iam/users::table"
+          scroll={{ x: 800, y: 300 }}
+          dataSource={DEMO_ROWS}
+          columns={columns}
+        />
+      </AdminThemeProvider>,
+    )
+    const bodyA2 = viewA2.container.querySelector('.ant-table-body') as HTMLElement
+    const headerA2 = viewA2.container.querySelector('.ant-table-header') as HTMLElement | null
+    expect(bodyA2.scrollLeft).toBe(240)
+    expect(bodyA2.scrollTop).toBe(80)
+    if (headerA2) {
+      expect(headerA2.scrollLeft).toBe(240)
+    }
   })
 
   it('compares numeric, string, and empty values predictably', () => {
