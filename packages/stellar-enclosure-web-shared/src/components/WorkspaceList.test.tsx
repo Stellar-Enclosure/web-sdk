@@ -1,5 +1,6 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { Input, Select } from 'antd'
+import { Button, Input, Select } from 'antd'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { initI18n } from '../i18n'
 import { AdminThemeProvider } from '../theme/ThemeProvider'
@@ -212,5 +213,101 @@ describe('WorkspaceList unified top-pagination layout, collapsible search, and p
       valid: false,
       reason: 'INVALID_FORMAT',
     })
+  })
+
+  it('uses Ant Design Select for page size up to 10000 rows per page', () => {
+    const onPageChange = vi.fn()
+    const { container } = render(
+      <div data-workbench-overlay-root="true">
+        <AdminThemeProvider>
+          <WorkspaceList
+            ariaLabel="大分页列表"
+            table={<div>表格</div>}
+            pageState={{ loading: false, error: null, empty: false }}
+            pagination={{
+              mode: 'page',
+              current: 1,
+              pageSize: 20,
+              total: 50000,
+              onChange: onPageChange,
+            }}
+          />
+        </AdminThemeProvider>
+      </div>,
+    )
+
+    // No ugly native <select> in pagination bar
+    expect(container.querySelector('[data-region="pagination"] select')).toBeNull()
+    const sizeSelect = container.querySelector('.se-tl-pag-size-select') as HTMLElement
+    expect(sizeSelect).not.toBeNull()
+
+    const selector =
+      (sizeSelect.querySelector('.ant-select-selector') as HTMLElement | null) ?? sizeSelect
+    fireEvent.mouseDown(selector)
+    const option10k = screen.getByText('10000 条/页')
+    expect(option10k).toBeInTheDocument()
+    fireEvent.click(option10k)
+    expect(onPageChange).toHaveBeenCalledWith(1, 10000)
+  })
+
+  it('provides a default refresh button using last query params without duplicating existing refresh actions', () => {
+    const onRetry = vi.fn()
+    const { rerender } = render(
+      <AdminThemeProvider>
+        <WorkspaceList
+          ariaLabel="默认刷新列表"
+          actions={<Button type="primary">新建</Button>}
+          table={<div>数据</div>}
+          pageState={{ loading: false, error: null, empty: false, onRetry }}
+        />
+      </AdminThemeProvider>,
+    )
+
+    const refreshButtons = screen.getAllByRole('button', { name: /刷\s*新/ })
+    expect(refreshButtons).toHaveLength(1)
+    fireEvent.click(refreshButtons[0]!)
+    expect(onRetry).toHaveBeenCalledTimes(1)
+
+    // When actions already include a Refresh button, do not render a duplicate
+    const customRefresh = vi.fn()
+    rerender(
+      <AdminThemeProvider>
+        <WorkspaceList
+          ariaLabel="默认刷新列表"
+          actions={
+            <>
+              <Button onClick={customRefresh}>刷新</Button>
+              <Button type="primary">新建</Button>
+            </>
+          }
+          table={<div>数据</div>}
+          pageState={{ loading: false, error: null, empty: false, onRetry }}
+        />
+      </AdminThemeProvider>,
+    )
+    expect(screen.getAllByRole('button', { name: /刷\s*新/ })).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: /刷\s*新/ }))
+    expect(customRefresh).toHaveBeenCalledTimes(1)
+    expect(onRetry).toHaveBeenCalledTimes(1)
+  })
+
+  it('refetches active React Query queries on default refresh when onRetry is not supplied', () => {
+    const queryClient = new QueryClient()
+    const refetchSpy = vi.spyOn(queryClient, 'refetchQueries').mockResolvedValue(undefined)
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AdminThemeProvider>
+          <WorkspaceList
+            ariaLabel="查询缓存刷新列表"
+            table={<div>数据</div>}
+            pageState={{ loading: false, error: null, empty: false }}
+          />
+        </AdminThemeProvider>
+      </QueryClientProvider>,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /刷\s*新/ }))
+    expect(refetchSpy).toHaveBeenCalledWith({ type: 'active' })
   })
 })

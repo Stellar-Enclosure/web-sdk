@@ -26,6 +26,7 @@ import {
   type WorkspaceFilterOperator,
 } from './columnFilterRules'
 import { useEmbeddedWorkbench } from '../workbench/EmbeddedWorkbench'
+import { useWorkspaceListContext } from './workspaceListContext'
 
 interface StoredScrollPosition {
   readonly scrollLeft: number
@@ -135,6 +136,16 @@ const WORKSPACE_TABLE_CSS = `
 .se-workspace-table-mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 12px;
+}
+.se-workspace-table-wrap .ant-table-selection-column {
+  text-align: center !important;
+  padding-inline: 6px !important;
+}
+.se-workspace-table-wrap .se-workspace-table-rank-col {
+  color: #64748B;
+  text-align: center !important;
+  padding-inline: 6px !important;
+  user-select: none;
 }
 .se-col-filter-panel {
   width: 280px;
@@ -246,14 +257,22 @@ function ensureWorkspaceTableStyle(targetNode?: Node | null): void {
   if (typeof document === 'undefined') return
   const root = targetNode?.getRootNode?.()
   if (root && typeof ShadowRoot !== 'undefined' && root instanceof ShadowRoot) {
-    if (root.getElementById(WORKSPACE_TABLE_STYLE_ID)) return
+    const existing = root.getElementById(WORKSPACE_TABLE_STYLE_ID)
+    if (existing) {
+      if (existing.textContent !== WORKSPACE_TABLE_CSS) existing.textContent = WORKSPACE_TABLE_CSS
+      return
+    }
     const styleEl = document.createElement('style')
     styleEl.id = WORKSPACE_TABLE_STYLE_ID
     styleEl.textContent = WORKSPACE_TABLE_CSS
     root.appendChild(styleEl)
     return
   }
-  if (document.getElementById(WORKSPACE_TABLE_STYLE_ID)) return
+  const existing = document.getElementById(WORKSPACE_TABLE_STYLE_ID)
+  if (existing) {
+    if (existing.textContent !== WORKSPACE_TABLE_CSS) existing.textContent = WORKSPACE_TABLE_CSS
+    return
+  }
   const styleEl = document.createElement('style')
   styleEl.id = WORKSPACE_TABLE_STYLE_ID
   styleEl.textContent = WORKSPACE_TABLE_CSS
@@ -500,6 +519,27 @@ export interface WorkspaceTableProps<RecordType extends object>
   readonly columns: readonly WorkspaceTableColumn<RecordType>[]
   readonly minScrollX?: number | string
   readonly scrollCacheKey?: string
+  readonly selectable?: boolean
+  readonly showRowNumber?: boolean
+  readonly rowNumberOffset?: number
+  readonly rowNumberTitle?: ReactNode
+}
+
+function resolveWorkspaceRowKey<RecordType extends object>(
+  record: RecordType,
+  index: number,
+  rowKey: TableProps<RecordType>['rowKey'],
+): Key {
+  if (typeof rowKey === 'function') {
+    return rowKey(record, index)
+  }
+  if (typeof rowKey === 'string') {
+    const val = (record as Record<string, unknown>)[rowKey]
+    if (typeof val === 'string' || typeof val === 'number') return val
+  }
+  const fallback = (record as Record<string, unknown>).key ?? (record as Record<string, unknown>).id
+  if (typeof fallback === 'string' || typeof fallback === 'number') return fallback
+  return index
 }
 
 function extractByDataIndex(record: unknown, dataIndex: TableColumnType<Record<string, unknown>>['dataIndex']): unknown {
@@ -893,6 +933,11 @@ export function WorkspaceTable<RecordType extends object>({
   columns,
   minScrollX = 'max-content',
   scrollCacheKey,
+  selectable = true,
+  showRowNumber = true,
+  rowNumberOffset,
+  rowNumberTitle = '#',
+  rowSelection,
   scroll,
   size = 'small',
   ...restProps
@@ -900,12 +945,78 @@ export function WorkspaceTable<RecordType extends object>({
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const [measuredBodyHeight, setMeasuredBodyHeight] = useState<number | undefined>(undefined)
   const { activeTabKey } = useEmbeddedWorkbench()
+  const listCtx = useWorkspaceListContext()
   const restoringRef = useRef(false)
   const userScrolledKeyRef = useRef<string | null>(null)
   const lastVisibleWidthRef = useRef(0)
+  const [internalSelectedKeys, setInternalSelectedKeys] = useState<Key[]>([])
+  const [externalSelectedCount, setExternalSelectedCount] = useState(0)
 
   const dataSource = restProps.dataSource
   const rowCount = dataSource?.length ?? 0
+
+  const currentPageRowKeys = useMemo(() => {
+    const keys = new Set<Key>()
+    const rows = dataSource ?? []
+    for (let i = 0; i < rows.length; i += 1) {
+      keys.add(resolveWorkspaceRowKey(rows[i]!, i, restProps.rowKey))
+    }
+    return keys
+  }, [dataSource, restProps.rowKey])
+
+  const effectiveSelectedKeys = useMemo(
+    () => internalSelectedKeys.filter((k) => currentPageRowKeys.has(k)),
+    [internalSelectedKeys, currentPageRowKeys],
+  )
+
+  const resolvedRowSelection = useMemo<TableProps<RecordType>['rowSelection']>(() => {
+    if (rowSelection !== undefined) {
+      const callerOnChange = rowSelection.onChange
+      return {
+        fixed: 'left',
+        columnWidth: 42,
+        ...rowSelection,
+        onChange: (selectedRowKeys, selectedRows, info) => {
+          if (rowSelection.selectedRowKeys === undefined) {
+            setExternalSelectedCount(selectedRowKeys.length)
+          }
+          callerOnChange?.(selectedRowKeys, selectedRows, info)
+        },
+      }
+    }
+    if (!selectable) return undefined
+    return {
+      fixed: 'left',
+      columnWidth: 42,
+      preserveSelectedRowKeys: false,
+      selectedRowKeys: effectiveSelectedKeys,
+      onChange: (selectedRowKeys) => {
+        setInternalSelectedKeys(selectedRowKeys)
+      },
+    }
+  }, [rowSelection, selectable, effectiveSelectedKeys])
+
+  const reportedSelectedCount =
+    rowSelection !== undefined
+      ? (rowSelection.selectedRowKeys?.length ?? externalSelectedCount)
+      : selectable
+        ? effectiveSelectedKeys.length
+        : 0
+
+  const onSelectedCountChange = listCtx?.onSelectedCountChange
+  useEffect(() => {
+    onSelectedCountChange?.(reportedSelectedCount)
+  }, [onSelectedCountChange, reportedSelectedCount])
+
+  useEffect(() => {
+    return () => {
+      onSelectedCountChange?.(0)
+    }
+  }, [onSelectedCountChange])
+
+  const rankOffset =
+    rowNumberOffset ??
+    (listCtx ? Math.max(0, listCtx.pageCurrent - 1) * Math.max(1, listCtx.pageSize) : 0)
 
   const columnSignature = useMemo(
     () =>
@@ -1048,7 +1159,7 @@ export function WorkspaceTable<RecordType extends object>({
 
   const normalizedColumns = useMemo<TableColumnType<RecordType>[]>(() => {
     const rows = dataSource ?? []
-    return columns.map((col, colIdx) => {
+    const mapped = columns.map((col, colIdx) => {
       const {
         isAction,
         sortable,
@@ -1179,7 +1290,41 @@ export function WorkspaceTable<RecordType extends object>({
 
       return nextCol
     })
-  }, [columns, dataSource])
+
+    const hasExistingRank = columns.some((c) => {
+      const k = String(c.key ?? '').toLowerCase()
+      const t = typeof c.title === 'string' ? c.title.trim().toLowerCase() : ''
+      return (
+        k === '__se_rank__' ||
+        k === 'rank' ||
+        k === 'rownumber' ||
+        k === 'row_number' ||
+        t === '#' ||
+        t === '序号' ||
+        t === 'rank'
+      )
+    })
+
+    if (!showRowNumber || hasExistingRank) {
+      return mapped
+    }
+
+    const rankColumn: TableColumnType<RecordType> = {
+      key: '__se_rank__',
+      title: rowNumberTitle,
+      width: 56,
+      align: 'center',
+      fixed: 'left',
+      className: 'se-workspace-table-rank-col',
+      render: (_value: unknown, _record: RecordType, index: number) => (
+        <span className="se-workspace-table-mono" data-workspace-rank={rankOffset + index + 1}>
+          {rankOffset + index + 1}
+        </span>
+      ),
+    }
+
+    return [rankColumn, ...mapped]
+  }, [columns, dataSource, showRowNumber, rowNumberTitle, rankOffset])
 
   const resolvedScroll = useMemo<TableProps<RecordType>['scroll']>(() => {
     const x = scroll?.x ?? minScrollX
@@ -1198,6 +1343,7 @@ export function WorkspaceTable<RecordType extends object>({
         {...restProps}
         size={size}
         pagination={false}
+        rowSelection={resolvedRowSelection}
         columns={normalizedColumns}
         scroll={resolvedScroll}
       />

@@ -3,6 +3,7 @@ import { Button } from 'antd'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AdminThemeProvider } from '../theme/ThemeProvider'
 import { evaluateWorkspaceColumnFilter, inferColumnFieldType } from './columnFilterRules'
+import { WorkspaceList } from './WorkspaceList'
 import {
   WorkspaceOverflowTags,
   WorkspaceTable,
@@ -241,5 +242,76 @@ describe('WorkspaceTable unified global table contract', () => {
     expect(compareWorkspaceCellValues('P2', 'P10')).toBeLessThan(0)
     expect(compareWorkspaceCellValues('', 'alpha')).toBeGreaterThan(0)
     expect(compareWorkspaceCellValues(null, undefined)).toBe(0)
+  })
+
+  it('renders leftmost row selection, current-page select-all, and continuous rank numbers across pages', () => {
+    const columns: WorkspaceTableColumn<DemoRow>[] = [
+      { title: '名称', dataIndex: 'name', width: 160 },
+      { title: '编码', dataIndex: 'code', width: 120 },
+    ]
+    const page2Rows: DemoRow[] = [
+      { ...DEMO_ROWS[0]!, id: 21, name: '第三行', code: 'row-21' },
+      { ...DEMO_ROWS[1]!, id: 22, name: '第四行', code: 'row-22' },
+    ]
+
+    const { container, rerender } = render(
+      <AdminThemeProvider>
+        <WorkspaceList
+          ariaLabel="选择与序号列表"
+          pageState={{ loading: false, error: null, empty: false }}
+          pagination={{
+            mode: 'page',
+            current: 1,
+            pageSize: 20,
+            total: 42,
+            onChange: vi.fn(),
+          }}
+          table={<WorkspaceTable<DemoRow> rowKey="id" dataSource={DEMO_ROWS} columns={columns} />}
+        />
+      </AdminThemeProvider>,
+    )
+
+    // Leftmost column is selection checkbox, second column is '#' rank
+    const headerCells = Array.from(container.querySelectorAll('.ant-table-thead th'))
+    expect(headerCells[0]?.className).toContain('ant-table-selection-column')
+    expect(headerCells[1]?.textContent?.trim()).toBe('#')
+
+    // Page 1 ranks are 1, 2
+    const page1Ranks = Array.from(container.querySelectorAll('[data-workspace-rank]')).map((el) =>
+      el.getAttribute('data-workspace-rank'),
+    )
+    expect(page1Ranks).toEqual(['1', '2'])
+
+    // Click select-all checkbox in header -> selects both rows on current page and displays count
+    const checkboxes = container.querySelectorAll<HTMLInputElement>(
+      '.ant-table-selection-column input[type="checkbox"]',
+    )
+    expect(checkboxes.length).toBe(3) // 1 header select-all + 2 body rows
+    fireEvent.click(checkboxes[0]!)
+    expect(screen.getByTestId('workspace-list-selected-count')).toHaveTextContent('已选 2 条')
+
+    // Switch to page 2 -> ranks continue at 21, 22 and previous page selection is cleared
+    rerender(
+      <AdminThemeProvider>
+        <WorkspaceList
+          ariaLabel="选择与序号列表"
+          pageState={{ loading: false, error: null, empty: false }}
+          pagination={{
+            mode: 'page',
+            current: 2,
+            pageSize: 20,
+            total: 42,
+            onChange: vi.fn(),
+          }}
+          table={<WorkspaceTable<DemoRow> rowKey="id" dataSource={page2Rows} columns={columns} />}
+        />
+      </AdminThemeProvider>,
+    )
+
+    const page2Ranks = Array.from(container.querySelectorAll('[data-workspace-rank]')).map((el) =>
+      el.getAttribute('data-workspace-rank'),
+    )
+    expect(page2Ranks).toEqual(['21', '22'])
+    expect(screen.queryByTestId('workspace-list-selected-count')).toBeNull()
   })
 })

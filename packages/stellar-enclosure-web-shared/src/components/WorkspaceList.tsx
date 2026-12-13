@@ -1,9 +1,23 @@
-import { DownOutlined, SearchOutlined, UpOutlined } from '@ant-design/icons'
-import { Button, Space } from 'antd'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { DownOutlined, ReloadOutlined, SearchOutlined, UpOutlined } from '@ant-design/icons'
+import { QueryClientContext } from '@tanstack/react-query'
+import { Button, Select, Space } from 'antd'
+import {
+  isValidElement,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import { PageState, type PageStateProps } from './PageState'
+import { WorkspaceListContext } from './workspaceListContext'
 
 const WORKSPACE_LIST_STYLE_ID = 'se-workspace-list-global-style'
+
+const DEFAULT_PAGE_SIZE_OPTIONS: readonly number[] = [10, 20, 50, 100, 500, 1000, 5000, 10000]
+const MAX_PAGE_SIZE = 10000
 
 const WORKSPACE_LIST_CSS = `
 .se-tl-page {
@@ -66,10 +80,18 @@ const WORKSPACE_LIST_CSS = `
   flex-wrap: wrap;
   gap: 8px;
 }
+.se-tl-toolbar-left {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
 .se-tl-pagination-bar {
   flex: 0 0 auto;
-  min-height: 34px;
-  padding: 4px 14px;
+  min-height: 36px;
+  padding: 5px 14px;
   background: #FAFBFD;
   border-bottom: 1px solid #E3E8F1;
   display: flex;
@@ -90,6 +112,14 @@ const WORKSPACE_LIST_CSS = `
   color: #18253C;
   font-weight: 600;
 }
+.se-tl-pag-selected {
+  padding: 1px 8px;
+  border-radius: 4px;
+  background: #EAF0FD;
+  color: #315ACB;
+  font-size: 12px;
+  font-weight: 500;
+}
 .se-tl-pag-controls {
   display: inline-flex;
   align-items: center;
@@ -101,7 +131,7 @@ const WORKSPACE_LIST_CSS = `
   height: 24px;
   padding: 0 6px;
   border-radius: 4px;
-  border: 1px solid #E3E8F1;
+  border: 1px solid #DCE3EE;
   background: #FFFFFF;
   color: #334155;
   font-size: 12px;
@@ -147,32 +177,50 @@ const WORKSPACE_LIST_CSS = `
   background: #EAF0FD;
 }
 .se-tl-pag-jump {
-  width: 44px;
+  width: 48px;
   height: 24px;
-  border: 1px solid #E3E8F1;
+  border: 1px solid #DCE3EE;
   border-radius: 4px;
   text-align: center;
   font-size: 12px;
   color: #18253C;
   background: #FFFFFF;
   outline: none;
+  transition: border-color 0.14s, box-shadow 0.14s;
+  -moz-appearance: textfield;
+}
+.se-tl-pag-jump::-webkit-outer-spin-button,
+.se-tl-pag-jump::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+.se-tl-pag-jump:hover {
+  border-color: #315ACB;
 }
 .se-tl-pag-jump:focus {
   border-color: #315ACB;
+  box-shadow: 0 0 0 2px rgba(49, 90, 203, 0.12);
 }
-.se-tl-pag-size {
-  height: 24px;
-  border: 1px solid #E3E8F1;
-  border-radius: 4px;
-  background: #FFFFFF;
-  color: #334155;
-  padding: 0 6px;
+.se-tl-pag-size-select.ant-select-sm {
+  height: 24px !important;
   font-size: 12px;
-  outline: none;
-  cursor: pointer;
 }
-.se-tl-pag-size:focus {
-  border-color: #315ACB;
+.se-tl-pag-size-select.ant-select-sm .ant-select-selector {
+  height: 24px !important;
+  min-height: 24px !important;
+  border-radius: 4px !important;
+  border-color: #DCE3EE !important;
+  padding: 0 8px !important;
+  align-items: center;
+}
+.se-tl-pag-size-select.ant-select-sm:hover .ant-select-selector,
+.se-tl-pag-size-select.ant-select-sm.ant-select-focused .ant-select-selector {
+  border-color: #315ACB !important;
+}
+.se-tl-pag-size-select.ant-select-sm .ant-select-selection-item {
+  line-height: 22px !important;
+  font-size: 12px !important;
+  color: #334155;
 }
 .se-tl-table-region {
   flex: 1 1 0%;
@@ -201,18 +249,50 @@ function ensureWorkspaceListStyle(targetNode?: Node | null): void {
   if (typeof document === 'undefined') return
   const root = targetNode?.getRootNode?.()
   if (root && typeof ShadowRoot !== 'undefined' && root instanceof ShadowRoot) {
-    if (root.getElementById(WORKSPACE_LIST_STYLE_ID)) return
+    const existing = root.getElementById(WORKSPACE_LIST_STYLE_ID)
+    if (existing) {
+      if (existing.textContent !== WORKSPACE_LIST_CSS) existing.textContent = WORKSPACE_LIST_CSS
+      return
+    }
     const styleEl = document.createElement('style')
     styleEl.id = WORKSPACE_LIST_STYLE_ID
     styleEl.textContent = WORKSPACE_LIST_CSS
     root.appendChild(styleEl)
     return
   }
-  if (document.getElementById(WORKSPACE_LIST_STYLE_ID)) return
+  const existing = document.getElementById(WORKSPACE_LIST_STYLE_ID)
+  if (existing) {
+    if (existing.textContent !== WORKSPACE_LIST_CSS) existing.textContent = WORKSPACE_LIST_CSS
+    return
+  }
   const styleEl = document.createElement('style')
   styleEl.id = WORKSPACE_LIST_STYLE_ID
   styleEl.textContent = WORKSPACE_LIST_CSS
   document.head.appendChild(styleEl)
+}
+
+const REFRESH_LABEL_PATTERN = /刷新|refresh/i
+
+function containsRefreshAction(node: ReactNode): boolean {
+  if (node === null || node === undefined || typeof node === 'boolean') return false
+  if (typeof node === 'string') return REFRESH_LABEL_PATTERN.test(node)
+  if (typeof node === 'number') return false
+  if (Array.isArray(node)) return node.some((item) => containsRefreshAction(item))
+  if (isValidElement(node)) {
+    const props = node.props as {
+      readonly 'aria-label'?: unknown
+      readonly title?: unknown
+      readonly children?: ReactNode
+    }
+    if (typeof props['aria-label'] === 'string' && REFRESH_LABEL_PATTERN.test(props['aria-label'])) {
+      return true
+    }
+    if (typeof props.title === 'string' && REFRESH_LABEL_PATTERN.test(props.title)) {
+      return true
+    }
+    return containsRefreshAction(props.children)
+  }
+  return false
 }
 
 export type WorkspaceListPagination =
@@ -254,6 +334,9 @@ export interface WorkspaceListProps {
   readonly filters?: ReactNode
   readonly actions?: ReactNode
   readonly toolbar?: ReactNode
+  readonly onRefresh?: () => void | Promise<unknown>
+  readonly showRefresh?: boolean
+  readonly refreshLabel?: string
   readonly table: ReactNode
   readonly pageState: Omit<PageStateProps, 'children'>
   readonly pagination?: WorkspaceListPagination
@@ -419,16 +502,36 @@ export function WorkspaceSearchBar({
   )
 }
 
+function resolvePageSizeOptions(
+  customOptions: readonly number[] | undefined,
+  currentPageSize: number,
+): readonly number[] {
+  const merged = new Set<number>(DEFAULT_PAGE_SIZE_OPTIONS)
+  if (customOptions) {
+    for (const sz of customOptions) {
+      if (Number.isFinite(sz) && sz >= 1 && sz <= MAX_PAGE_SIZE) {
+        merged.add(Math.floor(sz))
+      }
+    }
+  }
+  if (Number.isFinite(currentPageSize) && currentPageSize >= 1 && currentPageSize <= MAX_PAGE_SIZE) {
+    merged.add(Math.floor(currentPageSize))
+  }
+  return [...merged].sort((a, b) => a - b)
+}
+
 function TopPaginationBar({
   pagination,
   footer,
+  selectedCount,
 }: {
   readonly pagination?: WorkspaceListPagination
   readonly footer?: ReactNode
+  readonly selectedCount: number
 }) {
   const isPage = pagination?.mode === 'page'
   const safeTotal = isPage ? Math.max(pagination.total, 0) : 0
-  const safePageSize = isPage ? Math.max(pagination.pageSize, 1) : 20
+  const safePageSize = isPage ? Math.min(MAX_PAGE_SIZE, Math.max(pagination.pageSize, 1)) : 20
   const totalPages = isPage ? Math.max(1, Math.ceil(safeTotal / safePageSize)) : 1
   const current = isPage ? Math.min(totalPages, Math.max(1, pagination.current)) : 1
 
@@ -450,13 +553,9 @@ function TopPaginationBar({
   }
 
   const pageItems = isPage ? buildWorkspacePageItems(current, totalPages) : []
-  const sizeOptions = isPage && pagination.pageSizeOptions && pagination.pageSizeOptions.length > 0
-    ? [...pagination.pageSizeOptions]
-    : [10, 20, 50, 100]
-  if (isPage && !sizeOptions.includes(safePageSize)) {
-    sizeOptions.push(safePageSize)
-    sizeOptions.sort((a, b) => a - b)
-  }
+  const sizeOptions = isPage
+    ? resolvePageSizeOptions(pagination.pageSizeOptions, safePageSize)
+    : DEFAULT_PAGE_SIZE_OPTIONS
 
   return (
     <div data-region="pagination" className="se-tl-pagination-bar">
@@ -468,6 +567,11 @@ function TopPaginationBar({
             共 <strong>{safeTotal.toLocaleString('zh-CN')}</strong> 条
           </span>
         ) : null}
+        {selectedCount > 0 && (
+          <span className="se-tl-pag-selected" data-testid="workspace-list-selected-count">
+            已选 {selectedCount} 条
+          </span>
+        )}
       </div>
 
       {isPage && (
@@ -543,19 +647,19 @@ function TopPaginationBar({
           )}
 
           {(pagination.showSizeChanger ?? true) && (
-            <select
-              className="se-tl-pag-size"
+            <Select<number>
+              size="small"
+              className="se-tl-pag-size-select"
               aria-label="每页条数"
+              popupMatchSelectWidth={false}
+              style={{ minWidth: 104, marginLeft: 4 }}
               value={safePageSize}
-              onChange={(e) => pagination.onChange(1, Number(e.target.value))}
-              style={{ marginLeft: 2 }}
-            >
-              {sizeOptions.map((sz) => (
-                <option key={sz} value={sz}>
-                  {sz}条/页
-                </option>
-              ))}
-            </select>
+              options={sizeOptions.map((sz) => ({
+                value: sz,
+                label: `${sz} 条/页`,
+              }))}
+              onChange={(nextSize) => pagination.onChange(1, nextSize)}
+            />
           )}
         </div>
       )}
@@ -597,6 +701,9 @@ export function WorkspaceList({
   filters,
   actions,
   toolbar,
+  onRefresh,
+  showRefresh = true,
+  refreshLabel = '刷新',
   table,
   pageState,
   pagination,
@@ -604,49 +711,118 @@ export function WorkspaceList({
   preserveTableOnEmpty = false,
 }: WorkspaceListProps) {
   const sectionRef = useRef<HTMLElement | null>(null)
+  const queryClient = useContext(QueryClientContext)
+  const [refreshing, setRefreshing] = useState(false)
+  const [selectedCount, setSelectedCount] = useState(0)
 
   useEffect(() => {
     ensureWorkspaceListStyle(sectionRef.current)
   }, [])
 
   const resolvedToolbar = actions ?? toolbar
+  const hasCustomToolbar =
+    resolvedToolbar !== undefined && resolvedToolbar !== null && resolvedToolbar !== false
+  const toolbarAlreadyHasRefresh = useMemo(
+    () => hasCustomToolbar && containsRefreshAction(resolvedToolbar),
+    [hasCustomToolbar, resolvedToolbar],
+  )
+
+  const canDefaultRefresh =
+    showRefresh &&
+    !toolbarAlreadyHasRefresh &&
+    (onRefresh !== undefined ||
+      pageState.onRetry !== undefined ||
+      queryClient !== undefined ||
+      search?.onSearch !== undefined)
+
+  const handleDefaultRefresh = useCallback(() => {
+    const run = async () => {
+      setRefreshing(true)
+      try {
+        if (onRefresh) {
+          await onRefresh()
+        } else if (pageState.onRetry) {
+          await Promise.resolve(pageState.onRetry())
+        } else if (queryClient && queryClient.getQueryCache().findAll({ type: 'active' }).length > 0) {
+          await queryClient.refetchQueries({ type: 'active' })
+        } else if (search?.onSearch) {
+          search.onSearch()
+        } else if (queryClient) {
+          await queryClient.refetchQueries({ type: 'active' })
+        }
+      } finally {
+        setRefreshing(false)
+      }
+    }
+    void run()
+  }, [onRefresh, pageState, queryClient, search])
+
   const hasQuery = search !== undefined || (filters !== undefined && filters !== null)
-  const hasToolbar = resolvedToolbar !== undefined && resolvedToolbar !== null && resolvedToolbar !== false
-  const hasPagination = pagination !== undefined || (footer !== undefined && footer !== null)
+  const hasToolbar = hasCustomToolbar || canDefaultRefresh
+  const hasPagination =
+    pagination !== undefined || (footer !== undefined && footer !== null) || selectedCount > 0
   const effectivePageState = preserveTableOnEmpty
     ? { ...pageState, empty: false }
     : pageState
 
+  const listContextValue = useMemo(
+    () => ({
+      pageCurrent: pagination?.mode === 'page' ? Math.max(1, pagination.current) : 1,
+      pageSize: pagination?.mode === 'page' ? Math.max(1, pagination.pageSize) : 20,
+      onSelectedCountChange: setSelectedCount,
+    }),
+    [pagination],
+  )
+
   return (
-    <section
-      ref={sectionRef}
-      aria-label={ariaLabel}
-      className="se-tl-page"
-    >
-      {hasQuery && (
-        <div data-region="query" className="se-tl-query-row">
-          {search ? <WorkspaceSearchBar {...search} /> : filters}
-        </div>
-      )}
-
-      {hasToolbar && (
-        <div data-region="toolbar" className="se-tl-toolbar-row">
-          {resolvedToolbar}
-        </div>
-      )}
-
-      {hasPagination && <TopPaginationBar pagination={pagination} footer={footer} />}
-
-      <div
-        data-region="table"
-        className="se-tl-table-region"
-        style={{
-          overflowX: 'auto',
-          overflowY: 'auto',
-        }}
+    <WorkspaceListContext.Provider value={listContextValue}>
+      <section
+        ref={sectionRef}
+        aria-label={ariaLabel}
+        className="se-tl-page"
       >
-        <PageState {...effectivePageState}>{table}</PageState>
-      </div>
-    </section>
+        {hasQuery && (
+          <div data-region="query" className="se-tl-query-row">
+            {search ? <WorkspaceSearchBar {...search} /> : filters}
+          </div>
+        )}
+
+        {hasToolbar && (
+          <div data-region="toolbar" className="se-tl-toolbar-row">
+            <div className="se-tl-toolbar-left">
+              {canDefaultRefresh && (
+                <Button
+                  icon={<ReloadOutlined />}
+                  loading={refreshing || pageState.loading}
+                  onClick={handleDefaultRefresh}
+                >
+                  {refreshLabel}
+                </Button>
+              )}
+              {hasCustomToolbar ? resolvedToolbar : null}
+            </div>
+          </div>
+        )}
+
+        {hasPagination && (
+          <TopPaginationBar
+            pagination={pagination}
+            footer={footer}
+            selectedCount={selectedCount}
+          />
+        )}
+
+        <div
+          data-region="table"
+          className="se-tl-table-region"
+          style={{
+            overflowX: 'auto',
+            overflowY: 'auto',
+          }}
+        >
+          <PageState {...effectivePageState}>{table}</PageState>
+        </div>
+      </section>
+    </WorkspaceListContext.Provider>
   )
 }
