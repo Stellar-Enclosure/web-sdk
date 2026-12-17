@@ -4,14 +4,12 @@ import type { BreadcrumbItem } from './PageTemplate'
 
 export interface PageHeaderProps {
   readonly title: string
-  readonly subtitle?: string
   readonly breadcrumbs?: readonly BreadcrumbItem[]
   readonly extra?: ReactNode
 }
 
 export const PageHeader = ({
   title,
-  subtitle,
   breadcrumbs,
   extra,
 }: PageHeaderProps) => (
@@ -25,10 +23,7 @@ export const PageHeader = ({
       />
     )}
     <Space align="start" style={{ display: 'flex', justifyContent: 'space-between' }}>
-      <div>
-        <Typography.Title level={4} style={{ margin: 0 }}>{title}</Typography.Title>
-        {subtitle && <Typography.Text type="secondary">{subtitle}</Typography.Text>}
-      </div>
+      <Typography.Title level={4} style={{ margin: 0 }}>{title}</Typography.Title>
       {extra}
     </Space>
   </section>

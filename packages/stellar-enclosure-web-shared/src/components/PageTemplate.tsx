@@ -10,7 +10,6 @@ export interface BreadcrumbItem {
 
 export interface PageTemplateProps {
   readonly title: string
-  readonly subtitle?: string
   readonly breadcrumbs?: readonly BreadcrumbItem[]
   readonly extra?: ReactNode
   readonly mode?: 'default' | 'content'
@@ -21,7 +20,6 @@ export interface PageTemplateProps {
 
 export const PageTemplate = ({
   title,
-  subtitle,
   breadcrumbs,
   extra,
   mode = 'default',
@@ -33,7 +31,7 @@ export const PageTemplate = ({
   return (
     <section aria-label={title} data-page-mode={mode}>
       {!omitHeader && (
-        <PageHeader title={title} subtitle={subtitle} breadcrumbs={breadcrumbs} extra={extra} />
+        <PageHeader title={title} breadcrumbs={breadcrumbs} extra={extra} />
       )}
       <Card>
         <PageState {...pageState}>{children}</PageState>
