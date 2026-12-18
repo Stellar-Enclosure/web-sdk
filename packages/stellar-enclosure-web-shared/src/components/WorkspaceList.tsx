@@ -13,6 +13,7 @@ import {
 } from 'react'
 import { PageState, type PageStateProps } from './PageState'
 import { WorkspaceListContext } from './workspaceListContext'
+import { usePlatformLocale } from '../i18n/tianshuI18nRuntime'
 
 const WORKSPACE_LIST_STYLE_ID = 'se-workspace-list-global-style'
 
@@ -385,8 +386,14 @@ type PageNumberToken =
   | { readonly type: 'page'; readonly page: number }
   | { readonly type: 'ellipsis'; readonly target: number; readonly title: string }
 
-export function buildWorkspacePageItems(current: number, totalPages: number): readonly PageNumberToken[] {
+export function buildWorkspacePageItems(
+  current: number,
+  totalPages: number,
+  isEn = false,
+): readonly PageNumberToken[] {
   const items: PageNumberToken[] = []
+  const nextFiveLabel = isEn ? 'Next 5 pages' : '向后 5 页'
+  const prevFiveLabel = isEn ? 'Previous 5 pages' : '向前 5 页'
   const pushPage = (page: number) => items.push({ type: 'page', page })
   const pushEllipsis = (target: number, title: string) =>
     items.push({ type: 'ellipsis', target: Math.min(totalPages, Math.max(1, target)), title })
@@ -399,7 +406,7 @@ export function buildWorkspacePageItems(current: number, totalPages: number): re
     pushPage(1)
     pushPage(2)
     pushPage(3)
-    pushEllipsis(current + 5, '向后 5 页')
+    pushEllipsis(current + 5, nextFiveLabel)
     pushPage(totalPages)
     return items
   }
@@ -408,13 +415,13 @@ export function buildWorkspacePageItems(current: number, totalPages: number): re
     pushPage(2)
     pushPage(3)
     pushPage(4)
-    pushEllipsis(current + 5, '向后 5 页')
+    pushEllipsis(current + 5, nextFiveLabel)
     pushPage(totalPages)
     return items
   }
   if (current >= totalPages - 1) {
     pushPage(1)
-    pushEllipsis(current - 5, '向前 5 页')
+    pushEllipsis(current - 5, prevFiveLabel)
     pushPage(totalPages - 2)
     pushPage(totalPages - 1)
     pushPage(totalPages)
@@ -422,7 +429,7 @@ export function buildWorkspacePageItems(current: number, totalPages: number): re
   }
   if (current === totalPages - 2) {
     pushPage(1)
-    pushEllipsis(current - 5, '向前 5 页')
+    pushEllipsis(current - 5, prevFiveLabel)
     pushPage(totalPages - 3)
     pushPage(totalPages - 2)
     pushPage(totalPages - 1)
@@ -430,11 +437,11 @@ export function buildWorkspacePageItems(current: number, totalPages: number): re
     return items
   }
   pushPage(1)
-  pushEllipsis(current - 5, '向前 5 页')
+  pushEllipsis(current - 5, prevFiveLabel)
   pushPage(current - 1)
   pushPage(current)
   pushPage(current + 1)
-  pushEllipsis(current + 5, '向后 5 页')
+  pushEllipsis(current + 5, nextFiveLabel)
   pushPage(totalPages)
   return items
 }
@@ -445,14 +452,17 @@ export function WorkspaceSearchBar({
   onSearch,
   onReset,
   loading = false,
-  searchLabel = '查询',
-  resetLabel = '重置',
+  searchLabel,
+  resetLabel,
   hiddenActiveCount = 0,
 }: WorkspaceListSearchConfig) {
+  const { isEn } = usePlatformLocale()
   const [expanded, setExpanded] = useState(false)
   const hasCollapsible = items.length > defaultVisibleCount
   const visibleItems = !hasCollapsible || expanded ? items : items.slice(0, defaultVisibleCount)
   const hiddenCount = Math.max(0, items.length - defaultVisibleCount)
+  const resolvedSearchLabel = searchLabel ?? (isEn ? 'Search' : '查询')
+  const resolvedResetLabel = resetLabel ?? (isEn ? 'Reset' : '重置')
 
   return (
     <div
@@ -478,10 +488,10 @@ export function WorkspaceSearchBar({
             loading={loading}
             onClick={onSearch}
           >
-            {searchLabel}
+            {resolvedSearchLabel}
           </Button>
         )}
-        {onReset && <Button onClick={onReset}>{resetLabel}</Button>}
+        {onReset && <Button onClick={onReset}>{resolvedResetLabel}</Button>}
         {hasCollapsible && (
           <Button
             type="link"
@@ -489,7 +499,11 @@ export function WorkspaceSearchBar({
             onClick={() => setExpanded((prev) => !prev)}
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-              <span>{expanded ? '收起' : `展开 (${hiddenCount})`}</span>
+              <span>
+                {expanded
+                  ? (isEn ? 'Collapse' : '收起')
+                  : (isEn ? `Expand (${hiddenCount})` : `展开 (${hiddenCount})`)}
+              </span>
               {!expanded && hiddenActiveCount > 0 && (
                 <span className="se-tl-collapse-badge">{hiddenActiveCount}</span>
               )}
@@ -529,6 +543,7 @@ function TopPaginationBar({
   readonly footer?: ReactNode
   readonly selectedCount: number
 }) {
+  const { isEn } = usePlatformLocale()
   const isPage = pagination?.mode === 'page'
   const safeTotal = isPage ? Math.max(pagination.total, 0) : 0
   const safePageSize = isPage ? Math.min(MAX_PAGE_SIZE, Math.max(pagination.pageSize, 1)) : 20
@@ -552,7 +567,7 @@ function TopPaginationBar({
     }
   }
 
-  const pageItems = isPage ? buildWorkspacePageItems(current, totalPages) : []
+  const pageItems = isPage ? buildWorkspacePageItems(current, totalPages, isEn) : []
   const sizeOptions = isPage
     ? resolvePageSizeOptions(pagination.pageSizeOptions, safePageSize)
     : DEFAULT_PAGE_SIZE_OPTIONS
@@ -564,25 +579,35 @@ function TopPaginationBar({
           footer
         ) : isPage ? (
           <span>
-            共 <strong>{safeTotal.toLocaleString('zh-CN')}</strong> 条
+            {isEn ? (
+              <>
+                Total <strong>{safeTotal.toLocaleString('en-US')}</strong> items
+              </>
+            ) : (
+              <>
+                共 <strong>{safeTotal.toLocaleString('zh-CN')}</strong> 条
+              </>
+            )}
           </span>
         ) : null}
         {selectedCount > 0 && (
           <span className="se-tl-pag-selected" data-testid="workspace-list-selected-count">
-            已选 {selectedCount} 条
+            {isEn ? `${selectedCount} selected` : `已选 ${selectedCount} 条`}
           </span>
         )}
       </div>
 
       {isPage && (
         <div className="se-tl-pag-controls">
-          <span style={{ marginRight: 4 }}>共 {totalPages} 页</span>
+          <span style={{ marginRight: 4 }}>
+            {isEn ? `${totalPages} ${totalPages === 1 ? 'page' : 'pages'}` : `共 ${totalPages} 页`}
+          </span>
           <button
             type="button"
             className="se-tl-pag-btn"
             disabled={current <= 1}
-            title="上一页"
-            aria-label="上一页"
+            title={isEn ? 'Previous page' : '上一页'}
+            aria-label={isEn ? 'Previous page' : '上一页'}
             onClick={() => pagination.onChange(Math.max(1, current - 1), safePageSize)}
           >
             &lt;
@@ -605,7 +630,7 @@ function TopPaginationBar({
                 type="button"
                 className={`se-tl-pag-btn${item.page === current ? ' active' : ''}`}
                 title={String(item.page)}
-                aria-label={`第 ${item.page} 页`}
+                aria-label={isEn ? `Page ${item.page}` : `第 ${item.page} 页`}
                 aria-current={item.page === current ? 'page' : undefined}
                 onClick={() => {
                   if (item.page !== current) pagination.onChange(item.page, safePageSize)
@@ -619,8 +644,8 @@ function TopPaginationBar({
             type="button"
             className="se-tl-pag-btn"
             disabled={current >= totalPages}
-            title="下一页"
-            aria-label="下一页"
+            title={isEn ? 'Next page' : '下一页'}
+            aria-label={isEn ? 'Next page' : '下一页'}
             onClick={() => pagination.onChange(Math.min(totalPages, current + 1), safePageSize)}
           >
             &gt;
@@ -628,13 +653,13 @@ function TopPaginationBar({
 
           {(pagination.showQuickJumper ?? true) && (
             <>
-              <span style={{ marginLeft: 4 }}>第</span>
+              <span style={{ marginLeft: 4 }}>{isEn ? 'Go to' : '第'}</span>
               <input
                 type="number"
                 min={1}
                 max={totalPages}
                 className="se-tl-pag-jump"
-                aria-label="跳转页码"
+                aria-label={isEn ? 'Jump to page' : '跳转页码'}
                 value={displayedJump}
                 onChange={(e) => setJumpDraft(e.target.value)}
                 onBlur={commitJump}
@@ -642,7 +667,7 @@ function TopPaginationBar({
                   if (e.key === 'Enter') commitJump()
                 }}
               />
-              <span>页</span>
+              {!isEn && <span>页</span>}
             </>
           )}
 
@@ -650,13 +675,13 @@ function TopPaginationBar({
             <Select<number>
               size="small"
               className="se-tl-pag-size-select"
-              aria-label="每页条数"
+              aria-label={isEn ? 'Items per page' : '每页条数'}
               popupMatchSelectWidth={false}
               style={{ minWidth: 104, marginLeft: 4 }}
               value={safePageSize}
               options={sizeOptions.map((sz) => ({
                 value: sz,
-                label: `${sz} 条/页`,
+                label: isEn ? `${sz} / page` : `${sz} 条/页`,
               }))}
               onChange={(nextSize) => pagination.onChange(1, nextSize)}
             />
@@ -668,7 +693,7 @@ function TopPaginationBar({
         <Space size="small">
           {pagination.onFirst && (
             <Button size="small" onClick={pagination.onFirst} disabled={pagination.loadingMore}>
-              返回首批
+              {isEn ? 'First' : '返回首批'}
             </Button>
           )}
           {pagination.onPrevious && (
@@ -677,7 +702,7 @@ function TopPaginationBar({
               onClick={pagination.onPrevious}
               disabled={!pagination.hasPrevious || pagination.loadingMore}
             >
-              上一页
+              {isEn ? 'Previous' : '上一页'}
             </Button>
           )}
           <Button
@@ -687,7 +712,7 @@ function TopPaginationBar({
             disabled={!pagination.hasMore}
             loading={pagination.loadingMore}
           >
-            下一页
+            {isEn ? 'Next' : '下一页'}
           </Button>
         </Space>
       )}
@@ -703,13 +728,15 @@ export function WorkspaceList({
   toolbar,
   onRefresh,
   showRefresh = true,
-  refreshLabel = '刷新',
+  refreshLabel,
   table,
   pageState,
   pagination,
   footer,
   preserveTableOnEmpty = false,
 }: WorkspaceListProps) {
+  const { isEn } = usePlatformLocale()
+  const resolvedRefreshLabel = refreshLabel ?? (isEn ? 'Refresh' : '刷新')
   const sectionRef = useRef<HTMLElement | null>(null)
   const queryClient = useContext(QueryClientContext)
   const [refreshing, setRefreshing] = useState(false)
@@ -796,7 +823,7 @@ export function WorkspaceList({
                   loading={refreshing || pageState.loading}
                   onClick={handleDefaultRefresh}
                 >
-                  {refreshLabel}
+                  {resolvedRefreshLabel}
                 </Button>
               )}
               {hasCustomToolbar ? resolvedToolbar : null}

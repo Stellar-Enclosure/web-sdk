@@ -76,6 +76,15 @@ export function readPlatformLocale(): string {
   } catch {
     // Ignore cross-origin parent access
   }
+  try {
+    const host = (window as unknown as {
+      $wujie?: { props?: { tianshuLocaleHost?: { getPreferredLocale?: () => string | undefined } } }
+    }).$wujie?.props?.tianshuLocaleHost
+    const hostLocale = host?.getPreferredLocale?.()
+    if (hostLocale) return normalizePlatformLocale(hostLocale)
+  } catch {
+    // Ignore Wujie host probe errors
+  }
   return 'zh-CN'
 }
 

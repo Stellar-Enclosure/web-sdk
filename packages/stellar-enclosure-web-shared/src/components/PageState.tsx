@@ -2,6 +2,7 @@ import { Alert, Button, Empty, Skeleton, Space } from 'antd'
 import type { CSSProperties, ReactNode } from 'react'
 import { ApiError, classifyApiError } from '../api/errors'
 import { useT } from '../i18n'
+import { usePlatformLocale } from '../i18n/tianshuI18nRuntime'
 
 export interface PageStateProps {
   readonly loading: boolean
@@ -30,13 +31,14 @@ export const PageState = ({
   loading,
   error,
   empty,
-  emptyDescription = '暂无数据',
+  emptyDescription,
   skeleton,
   showPartial = false,
   onRetry,
   children,
 }: PageStateProps) => {
   const t = useT()
+  const { isEn } = usePlatformLocale()
 
   if (loading) {
     return (
@@ -57,9 +59,9 @@ export const PageState = ({
       <Alert
         type={classified.type === 'permission' ? 'warning' : 'error'}
         showIcon
-        message={showPartial ? `${t('page.partial', '部分数据加载失败')}: ${errorTitle}` : errorTitle}
-        description={error instanceof ApiError && error.decisionId ? `${t('page.decisionId', '决策编号')}: ${error.decisionId}` : undefined}
-        action={onRetry ? <Button size="small" onClick={onRetry}>{t('retry', '重试')}</Button> : undefined}
+        message={showPartial ? `${t('page.partial', isEn ? 'Partially failed to load' : '部分数据加载失败')}: ${errorTitle}` : errorTitle}
+        description={error instanceof ApiError && error.decisionId ? `${t('page.decisionId', isEn ? 'Decision ID' : '决策编号')}: ${error.decisionId}` : undefined}
+        action={onRetry ? <Button size="small" onClick={onRetry}>{t('retry', isEn ? 'Retry' : '重试')}</Button> : undefined}
         style={{ marginBottom: showPartial ? 12 : 0 }}
       />
     )
@@ -85,7 +87,7 @@ export const PageState = ({
   if (empty) {
     return (
       <div style={CENTER_FILL_STYLE}>
-        <Empty description={emptyDescription ?? t('empty', '暂无数据')} />
+        <Empty description={emptyDescription ?? t('empty', isEn ? 'No data' : '暂无数据')} />
       </div>
     )
   }

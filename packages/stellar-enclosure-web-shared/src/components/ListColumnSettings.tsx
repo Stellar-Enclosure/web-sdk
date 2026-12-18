@@ -1,6 +1,7 @@
 import {ArrowDownOutlined, ArrowUpOutlined} from '@ant-design/icons'
 import {Button, Checkbox, Modal, Space} from 'antd'
 import {useState, type ReactNode} from 'react'
+import {usePlatformLocale} from '../i18n/tianshuI18nRuntime'
 
 export interface ListColumnOption {
   readonly key: string
@@ -32,6 +33,7 @@ export interface ListColumnSelectorProps {
 
 /** Controlled field choices and ordering; callers remain responsible for field authorization. */
 export function ListColumnSelector({columns, value, onChange, labels, disabled}: ListColumnSelectorProps) {
+  const {isEn} = usePlatformLocale()
   const options = new Map(columns.map(column => [column.key, column]))
   const order = [...new Set([...value.order, ...options.keys()])].filter(key => options.has(key))
   const selected = new Set(value.selected.filter(key => options.has(key)))
@@ -51,9 +53,9 @@ export function ListColumnSelector({columns, value, onChange, labels, disabled}:
         onChange({order, selected: [...updated]})
       }}>{options.get(key)?.label}</Checkbox>
       <Space>
-        <Button size="small" aria-label={labels?.moveUp ?? '上移'} icon={<ArrowUpOutlined />}
+        <Button size="small" aria-label={labels?.moveUp ?? (isEn ? 'Move up' : '上移')} icon={<ArrowUpOutlined />}
           disabled={disabled || index === 0} onClick={() => move(index, -1)} />
-        <Button size="small" aria-label={labels?.moveDown ?? '下移'} icon={<ArrowDownOutlined />}
+        <Button size="small" aria-label={labels?.moveDown ?? (isEn ? 'Move down' : '下移')} icon={<ArrowDownOutlined />}
           disabled={disabled || index === order.length - 1} onClick={() => move(index, 1)} />
       </Space>
     </Space>)}
@@ -71,6 +73,7 @@ export interface ListColumnSettingsProps {
 
 /** A page-level editor for visible columns; the caller owns persistence and authorization. */
 export function ListColumnSettings({columns, value, onChange, labels, disabled}: ListColumnSettingsProps) {
+  const {isEn} = usePlatformLocale()
   const [draft, setDraft] = useState<ListColumnSelection>()
   const available = new Set(columns.map(column => column.key))
   const open = () => {
@@ -78,9 +81,9 @@ export function ListColumnSettings({columns, value, onChange, labels, disabled}:
     setDraft({order: [...selected, ...columns.map(column => column.key).filter(key => !selected.includes(key))], selected})
   }
   return <>
-    <Button disabled={disabled} onClick={open}>{labels?.button ?? '配置显示字段'}</Button>
-    <Modal open={!!draft} title={labels?.title ?? '配置显示字段'} onCancel={() => setDraft(undefined)} okButtonProps={{disabled}}
-      okText={labels?.save ?? '应用'} cancelText={labels?.cancel ?? '取消'} onOk={() => {
+    <Button disabled={disabled} onClick={open}>{labels?.button ?? (isEn ? 'Columns' : '配置显示字段')}</Button>
+    <Modal open={!!draft} title={labels?.title ?? (isEn ? 'Configure Columns' : '配置显示字段')} onCancel={() => setDraft(undefined)} okButtonProps={{disabled}}
+      okText={labels?.save ?? (isEn ? 'Apply' : '应用')} cancelText={labels?.cancel ?? (isEn ? 'Cancel' : '取消')} onOk={() => {
         if (!draft) return
         const selected = new Set(draft.selected)
         onChange(draft.order.filter(key => available.has(key) && selected.has(key)))

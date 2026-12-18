@@ -310,4 +310,56 @@ describe('WorkspaceList unified top-pagination layout, collapsible search, and p
     fireEvent.click(screen.getByRole('button', { name: /刷\s*新/ }))
     expect(refetchSpy).toHaveBeenCalledWith({ type: 'active' })
   })
+
+  it('switches search, expand/collapse, refresh, and pagination labels to English when platform locale changes', () => {
+    window.dispatchEvent(new CustomEvent('stellar:locale-change', { detail: 'en-US' }))
+    const onSearch = vi.fn()
+    const onReset = vi.fn()
+    const onPageChange = vi.fn()
+
+    render(
+      <AdminThemeProvider>
+        <WorkspaceList
+          ariaLabel="English list"
+          search={{
+            items: [
+              <Input key="1" placeholder="F1" />,
+              <Input key="2" placeholder="F2" />,
+              <Input key="3" placeholder="F3" />,
+              <Input key="4" placeholder="F4" />,
+              <Input key="5" placeholder="F5" />,
+            ],
+            onSearch,
+            onReset,
+          }}
+          table={<div>Rows</div>}
+          pageState={{ loading: false, error: null, empty: false }}
+          pagination={{
+            mode: 'page',
+            current: 1,
+            pageSize: 20,
+            total: 42,
+            onChange: onPageChange,
+          }}
+        />
+      </AdminThemeProvider>,
+    )
+
+    fireEvent(window, new CustomEvent('stellar:locale-change', { detail: 'en-US' }))
+    expect(screen.getByRole('button', { name: /Search/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Reset/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Refresh/i })).toBeInTheDocument()
+    expect(screen.getByText('Expand (1)')).toBeInTheDocument()
+    expect(screen.getByText(/3 pages/)).toBeInTheDocument()
+    expect(screen.getByLabelText('Previous page')).toBeInTheDocument()
+    expect(screen.getByLabelText('Next page')).toBeInTheDocument()
+    expect(screen.getByText('20 / page')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByText('Expand (1)'))
+    expect(screen.getByText('Collapse')).toBeInTheDocument()
+
+    // Reset back to zh-CN so subsequent tests start cleanly
+    fireEvent(window, new CustomEvent('stellar:locale-change', { detail: 'zh-CN' }))
+    expect(screen.getByText('收起')).toBeInTheDocument()
+  })
 })

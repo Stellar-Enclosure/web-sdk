@@ -97,6 +97,68 @@ export const WORKSPACE_FIELD_TYPE_LABELS: Record<WorkspaceColumnFieldType, strin
   datetime: '时间筛选',
 }
 
+export const WORKSPACE_FILTER_OPERATORS_EN: Record<
+  WorkspaceColumnFieldType,
+  readonly WorkspaceFilterOpMeta[]
+> = {
+  text: [
+    { value: 'contains', label: 'Contains' },
+    { value: 'not_contains', label: 'Does not contain' },
+    { value: 'eq', label: 'Equals (=)' },
+    { value: 'neq', label: 'Not equals (≠)' },
+    { value: 'starts_with', label: 'Starts with' },
+    { value: 'ends_with', label: 'Ends with' },
+    { value: 'is_empty', label: 'Is empty', unary: true },
+    { value: 'is_not_empty', label: 'Is not empty', unary: true },
+  ],
+  number: [
+    { value: 'eq', label: 'Equals (=)' },
+    { value: 'neq', label: 'Not equals (≠)' },
+    { value: 'gt', label: 'Greater than (>)' },
+    { value: 'gte', label: 'Greater or equal (≥)' },
+    { value: 'lt', label: 'Less than (<)' },
+    { value: 'lte', label: 'Less or equal (≤)' },
+    { value: 'between', label: 'Between', range: true },
+    { value: 'is_empty', label: 'Is empty', unary: true },
+    { value: 'is_not_empty', label: 'Is not empty', unary: true },
+  ],
+  enum: [
+    { value: 'in', label: 'In selected (IN)' },
+    { value: 'not_in', label: 'Not in selected (NOT IN)' },
+    { value: 'is_empty', label: 'Is empty', unary: true },
+    { value: 'is_not_empty', label: 'Is not empty', unary: true },
+  ],
+  datetime: [
+    { value: 'between', label: 'Between', range: true },
+    { value: 'gte', label: 'On or after (≥)' },
+    { value: 'lte', label: 'On or before (≤)' },
+    { value: 'date_eq', label: 'On date (=)' },
+    { value: 'is_empty', label: 'Is empty', unary: true },
+    { value: 'is_not_empty', label: 'Is not empty', unary: true },
+  ],
+}
+
+export const WORKSPACE_FIELD_TYPE_LABELS_EN: Record<WorkspaceColumnFieldType, string> = {
+  text: 'Text Filter',
+  number: 'Number Filter',
+  enum: 'Enum Filter',
+  datetime: 'Date Filter',
+}
+
+export function getWorkspaceFilterOperators(
+  fieldType: WorkspaceColumnFieldType,
+  isEn: boolean,
+): readonly WorkspaceFilterOpMeta[] {
+  return isEn ? WORKSPACE_FILTER_OPERATORS_EN[fieldType] : WORKSPACE_FILTER_OPERATORS[fieldType]
+}
+
+export function getWorkspaceFieldTypeLabel(
+  fieldType: WorkspaceColumnFieldType,
+  isEn: boolean,
+): string {
+  return isEn ? WORKSPACE_FIELD_TYPE_LABELS_EN[fieldType] : WORKSPACE_FIELD_TYPE_LABELS[fieldType]
+}
+
 const ISO_DATE_PREFIX = /^\d{4}-\d{2}-\d{2}/
 
 function normalizeComparableDateString(raw: unknown): string {

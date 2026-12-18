@@ -13,8 +13,8 @@ import {
   type ReactNode,
 } from 'react'
 import {
-  WORKSPACE_FIELD_TYPE_LABELS,
-  WORKSPACE_FILTER_OPERATORS,
+  getWorkspaceFieldTypeLabel,
+  getWorkspaceFilterOperators,
   deserializeFilterRule,
   evaluateWorkspaceColumnFilter,
   inferColumnFieldType,
@@ -26,6 +26,7 @@ import {
   type WorkspaceFilterOperator,
 } from './columnFilterRules'
 import { useEmbeddedWorkbench } from '../workbench/EmbeddedWorkbench'
+import { usePlatformLocale } from '../i18n/tianshuI18nRuntime'
 import { useWorkspaceListContext } from './workspaceListContext'
 
 interface StoredScrollPosition {
@@ -599,7 +600,9 @@ function RuleFilterDropdown({
   filterOptions,
   sampleValues,
 }: RuleFilterDropdownProps) {
-  const ops = WORKSPACE_FILTER_OPERATORS[fieldType]
+  const { isEn } = usePlatformLocale()
+  const ops = getWorkspaceFilterOperators(fieldType, isEn)
+  const textOps = getWorkspaceFilterOperators('text', isEn)
   const parsedExisting = deserializeFilterRule(selectedKeys[0])
 
   const defaultRule: WorkspaceColumnFilterRule = {
@@ -678,18 +681,18 @@ function RuleFilterDropdown({
 
   const op2Meta =
     fieldType === 'text' && rule.op2
-      ? WORKSPACE_FILTER_OPERATORS.text.find((o) => o.value === rule.op2)
+      ? textOps.find((o) => o.value === rule.op2)
       : undefined
 
   return (
     <div className="se-col-filter-panel" onKeyDown={(e) => e.stopPropagation()}>
       <div className="se-col-filter-head">
         <span className="se-col-filter-title">{titleLabel}</span>
-        <span className="se-col-filter-badge">{WORKSPACE_FIELD_TYPE_LABELS[fieldType]}</span>
+        <span className="se-col-filter-badge">{getWorkspaceFieldTypeLabel(fieldType, isEn)}</span>
       </div>
 
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11.5, color: '#64748B' }}>
-        <span>筛选规则</span>
+        <span>{isEn ? 'Filter Rule' : '筛选规则'}</span>
         {numericBounds && (
           <span className="se-workspace-table-mono">
             {numericBounds.min} ~ {numericBounds.max}
@@ -703,7 +706,7 @@ function RuleFilterDropdown({
               style={{ padding: 0, height: 'auto', fontSize: 11.5 }}
               onClick={() => updateRule({ selectedValues: resolvedEnumOptions.map((o) => String(o.value)) })}
             >
-              全选
+              {isEn ? 'Select all' : '全选'}
             </Button>
             <Button
               type="link"
@@ -711,14 +714,14 @@ function RuleFilterDropdown({
               style={{ padding: 0, height: 'auto', fontSize: 11.5 }}
               onClick={() => updateRule({ selectedValues: [] })}
             >
-              清空
+              {isEn ? 'Clear' : '清空'}
             </Button>
           </Space>
         )}
       </div>
 
       <select
-        aria-label={`${titleLabel}筛选规则`}
+        aria-label={isEn ? `${titleLabel} filter rule` : `${titleLabel}筛选规则`}
         className="se-col-filter-select"
         value={rule.op}
         onChange={(e) => updateRule({ op: e.target.value as WorkspaceFilterOperator })}
@@ -733,8 +736,8 @@ function RuleFilterDropdown({
       {fieldType === 'text' && !opMeta.unary && (
         <Input
           size="small"
-          aria-label={`筛选${titleLabel}`}
-          placeholder={`输入 ${titleLabel}`}
+          aria-label={isEn ? `Filter ${titleLabel}` : `筛选${titleLabel}`}
+          placeholder={isEn ? `Enter ${titleLabel}` : `输入 ${titleLabel}`}
           value={rule.val ?? ''}
           onChange={(e) => updateRule({ val: e.target.value })}
           onPressEnter={applyAndConfirm}
@@ -745,14 +748,14 @@ function RuleFilterDropdown({
       {fieldType === 'text' && (
         <>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: '#64748B' }}>
-            <span>组合条件：</span>
+            <span>{isEn ? 'Combine:' : '组合条件：'}</span>
             <Button
               size="small"
               type={(rule.logic ?? 'AND') === 'AND' ? 'primary' : 'default'}
               style={{ height: 22, padding: '0 8px', fontSize: 11.5 }}
               onClick={() => updateRule({ logic: 'AND' })}
             >
-              且
+              {isEn ? 'AND' : '且'}
             </Button>
             <Button
               size="small"
@@ -760,17 +763,17 @@ function RuleFilterDropdown({
               style={{ height: 22, padding: '0 8px', fontSize: 11.5 }}
               onClick={() => updateRule({ logic: 'OR' })}
             >
-              或
+              {isEn ? 'OR' : '或'}
             </Button>
           </div>
           <select
-            aria-label={`${titleLabel}第二规则`}
+            aria-label={isEn ? `${titleLabel} second rule` : `${titleLabel}第二规则`}
             className="se-col-filter-select"
             value={rule.op2 ?? ''}
             onChange={(e) => updateRule({ op2: e.target.value as TextFilterOp | '' })}
           >
-            <option value="">— 无第二条件 —</option>
-            {WORKSPACE_FILTER_OPERATORS.text.map((opt) => (
+            <option value="">{isEn ? '— No second condition —' : '— 无第二条件 —'}</option>
+            {textOps.map((opt) => (
               <option key={opt.value} value={opt.value}>
                 {opt.label}
               </option>
@@ -779,8 +782,8 @@ function RuleFilterDropdown({
           {rule.op2 && !op2Meta?.unary && (
             <Input
               size="small"
-              aria-label={`筛选${titleLabel}第二条件`}
-              placeholder="输入第二条件内容"
+              aria-label={isEn ? `Filter ${titleLabel} second condition` : `筛选${titleLabel}第二条件`}
+              placeholder={isEn ? 'Enter second condition' : '输入第二条件内容'}
               value={rule.valB ?? ''}
               onChange={(e) => updateRule({ valB: e.target.value })}
               onPressEnter={applyAndConfirm}
@@ -796,8 +799,8 @@ function RuleFilterDropdown({
             <Input
               size="small"
               type="number"
-              aria-label={`筛选${titleLabel}最小值`}
-              placeholder="最小值"
+              aria-label={isEn ? `Filter ${titleLabel} min` : `筛选${titleLabel}最小值`}
+              placeholder={isEn ? 'Min' : '最小值'}
               value={rule.val ?? ''}
               onChange={(e) => updateRule({ val: e.target.value })}
               onPressEnter={applyAndConfirm}
@@ -806,8 +809,8 @@ function RuleFilterDropdown({
             <Input
               size="small"
               type="number"
-              aria-label={`筛选${titleLabel}最大值`}
-              placeholder="最大值"
+              aria-label={isEn ? `Filter ${titleLabel} max` : `筛选${titleLabel}最大值`}
+              placeholder={isEn ? 'Max' : '最大值'}
               value={rule.val2 ?? ''}
               onChange={(e) => updateRule({ val2: e.target.value })}
               onPressEnter={applyAndConfirm}
@@ -817,8 +820,8 @@ function RuleFilterDropdown({
           <Input
             size="small"
             type="number"
-            aria-label={`筛选${titleLabel}`}
-            placeholder={`输入 ${titleLabel} 数值`}
+            aria-label={isEn ? `Filter ${titleLabel}` : `筛选${titleLabel}`}
+            placeholder={isEn ? `Enter ${titleLabel}` : `输入 ${titleLabel} 数值`}
             value={rule.val ?? ''}
             onChange={(e) => updateRule({ val: e.target.value })}
             onPressEnter={applyAndConfirm}
@@ -864,35 +867,35 @@ function RuleFilterDropdown({
                 updateRule({ op: 'between', val: today, val2: today })
               }}
             >
-              今天
+              {isEn ? 'Today' : '今天'}
             </button>
             <button
               type="button"
               className="se-col-filter-preset-btn"
               onClick={() => updateRule({ op: 'between', val: formatUtcDateOffset(-2), val2: formatUtcDateOffset(0) })}
             >
-              近 3 天
+              {isEn ? 'Last 3d' : '近 3 天'}
             </button>
             <button
               type="button"
               className="se-col-filter-preset-btn"
               onClick={() => updateRule({ op: 'between', val: formatUtcDateOffset(-6), val2: formatUtcDateOffset(0) })}
             >
-              近 7 天
+              {isEn ? 'Last 7d' : '近 7 天'}
             </button>
           </div>
           {opMeta.range ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               <input
                 type="date"
-                aria-label={`筛选${titleLabel}起始日期`}
+                aria-label={isEn ? `Filter ${titleLabel} start date` : `筛选${titleLabel}起始日期`}
                 className="se-col-filter-date"
                 value={rule.val ?? ''}
                 onChange={(e) => updateRule({ val: e.target.value })}
               />
               <input
                 type="date"
-                aria-label={`筛选${titleLabel}结束日期`}
+                aria-label={isEn ? `Filter ${titleLabel} end date` : `筛选${titleLabel}结束日期`}
                 className="se-col-filter-date"
                 value={rule.val2 ?? ''}
                 onChange={(e) => updateRule({ val2: e.target.value })}
@@ -901,7 +904,7 @@ function RuleFilterDropdown({
           ) : (
             <input
               type="date"
-              aria-label={`筛选${titleLabel}`}
+              aria-label={isEn ? `Filter ${titleLabel}` : `筛选${titleLabel}`}
               className="se-col-filter-date"
               value={rule.val ?? ''}
               onChange={(e) => updateRule({ val: e.target.value })}
@@ -919,10 +922,10 @@ function RuleFilterDropdown({
             confirm()
           }}
         >
-          重置
+          {isEn ? 'Reset' : '重置'}
         </Button>
         <Button type="primary" size="small" onClick={applyAndConfirm}>
-          筛选
+          {isEn ? 'Filter' : '筛选'}
         </Button>
       </div>
     </div>
