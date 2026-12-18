@@ -35,6 +35,26 @@ export {
   type PageI18nLoader,
 } from './i18n/pageI18n'
 export { clearPageI18nSessionCache, type PageI18nSessionCacheScope } from './i18n/pageI18nSessionCache'
+export {
+  TIANSHU_LOCALE_STORAGE_KEY,
+  TIANSHU_LOCALE_CHANGE_EVENT,
+  normalizePlatformLocale,
+  isEnglishLocale,
+  readPlatformLocale,
+  writePlatformLocale,
+  clearTianshuRuntimeI18nCache,
+  fetchTianshuRuntimeLocales,
+  fetchTianshuRuntimePages,
+  interpolateTianshuText,
+  usePlatformLocale,
+  useTianshuPageI18n,
+  type TianshuLocaleDescriptor,
+  type TianshuRuntimePagesPayload,
+  type TianshuFallbackCatalog,
+  type TianshuTranslateVars,
+  type TianshuTranslateFn,
+  type UseTianshuPageI18nOptions,
+} from './i18n/tianshuI18nRuntime'
 
 // Components
 export { PageHeader, type PageHeaderProps } from './components/PageHeader'
