@@ -24,6 +24,8 @@ export default defineConfig({
         'react/jsx-runtime',
         'antd',
         '@ant-design/icons',
+        '@ant-design/x',
+        '@ant-design/x-markdown',
         '@tanstack/react-query',
         'react-router-dom',
         'i18next',

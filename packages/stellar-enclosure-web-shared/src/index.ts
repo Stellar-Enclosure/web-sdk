@@ -187,3 +187,6 @@ export {
   type EmbeddedWorkbenchContextValue,
   type LeaveGuardState,
 } from './workbench/EmbeddedWorkbench'
+
+// Agent Chat (Ant Design X shared presentational components)
+export * from './agent-chat'

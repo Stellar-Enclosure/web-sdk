@@ -22,4 +22,26 @@ if (typeof window !== 'undefined') {
     writable: true,
     value: ResizeObserverStub,
   })
+
+  // @ant-design/x Bubble.List relies on IntersectionObserver in jsdom.
+  class IntersectionObserverStub {
+    readonly root = null
+    readonly rootMargin = ''
+    readonly thresholds: readonly number[] = []
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+    takeRecords() {
+      return []
+    }
+  }
+
+  Object.defineProperty(window, 'IntersectionObserver', {
+    writable: true,
+    value: IntersectionObserverStub,
+  })
+  Object.defineProperty(globalThis, 'IntersectionObserver', {
+    writable: true,
+    value: IntersectionObserverStub,
+  })
 }
