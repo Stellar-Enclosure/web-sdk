@@ -59,6 +59,7 @@ export {
 // Components
 export { PageHeader, type PageHeaderProps } from './components/PageHeader'
 export { PageState, type PageStateProps } from './components/PageState'
+export { DashboardLoading, type DashboardLoadingProps } from './components/DashboardLoading'
 export { AppErrorBoundary, type AppErrorBoundaryProps } from './components/AppErrorBoundary'
 export { PageTemplate, type PageTemplateProps, type BreadcrumbItem } from './components/PageTemplate'
 export {
