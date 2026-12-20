@@ -65,11 +65,16 @@ export { PageTemplate, type PageTemplateProps, type BreadcrumbItem } from './com
 export {
   WorkspaceList,
   WorkspaceSearchBar,
+  WorkspaceSearchField,
+  DEFAULT_WORKSPACE_PAGE_SIZE,
+  DEFAULT_WORKSPACE_PAGE_SIZE_OPTIONS,
   buildWorkspacePageItems,
   validatePureDateRange,
   type WorkspaceListProps,
   type WorkspaceListPagination,
   type WorkspaceListSearchConfig,
+  type WorkspaceSearchFieldConfig,
+  type WorkspaceSearchFieldProps,
   type PureDateValidationResult,
 } from './components/WorkspaceList'
 export {

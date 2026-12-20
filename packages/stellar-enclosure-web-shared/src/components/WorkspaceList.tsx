@@ -17,7 +17,9 @@ import { usePlatformLocale } from '../i18n/tianshuI18nRuntime'
 
 const WORKSPACE_LIST_STYLE_ID = 'se-workspace-list-global-style'
 
-const DEFAULT_PAGE_SIZE_OPTIONS: readonly number[] = [10, 20, 50, 100, 500, 1000, 5000, 10000]
+export const DEFAULT_WORKSPACE_PAGE_SIZE = 50
+export const DEFAULT_WORKSPACE_PAGE_SIZE_OPTIONS: readonly number[] = [50, 100, 500, 1000, 5000, 10000]
+const MIN_PAGE_SIZE_OPTION = 50
 const MAX_PAGE_SIZE = 10000
 
 const WORKSPACE_LIST_CSS = `
@@ -51,18 +53,55 @@ const WORKSPACE_LIST_CSS = `
   flex: 1 1 0%;
   min-width: 0;
   display: grid;
-  grid-template-columns: repeat(4, minmax(170px, 1fr));
-  gap: 8px 10px;
+  grid-template-columns: repeat(4, minmax(220px, 1fr));
+  gap: 8px 14px;
+  align-items: center;
 }
-@media (max-width: 1200px) {
+@media (max-width: 1360px) {
   .se-tl-search-grid {
-    grid-template-columns: repeat(3, minmax(160px, 1fr));
+    grid-template-columns: repeat(3, minmax(210px, 1fr));
   }
 }
-@media (max-width: 900px) {
+@media (max-width: 1020px) {
   .se-tl-search-grid {
-    grid-template-columns: repeat(2, minmax(150px, 1fr));
+    grid-template-columns: repeat(2, minmax(190px, 1fr));
   }
+}
+.se-tl-search-field {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  width: 100%;
+}
+.se-tl-search-label {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #334155;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.se-tl-search-label-text {
+  white-space: nowrap;
+}
+.se-tl-search-colon {
+  color: #64748B;
+}
+.se-tl-search-control {
+  flex: 1 1 0%;
+  min-width: 0;
+}
+.se-tl-search-control > .ant-input,
+.se-tl-search-control > .ant-input-affix-wrapper,
+.se-tl-search-control > .ant-select,
+.se-tl-search-control > .ant-picker,
+.se-tl-search-control > .ant-input-number,
+.se-tl-search-control > .ant-cascader-picker,
+.se-tl-search-control > .ant-tree-select {
+  width: 100%;
 }
 .se-tl-search-actions {
   flex: 0 0 auto;
@@ -318,8 +357,27 @@ export type WorkspaceListPagination =
       readonly onFirst?: () => void
     }
 
+export interface WorkspaceSearchFieldProps {
+  readonly label: ReactNode
+  readonly children: ReactNode
+  readonly htmlFor?: string
+  readonly labelWidth?: number | string
+  readonly colon?: boolean
+  readonly className?: string
+}
+
+export interface WorkspaceSearchFieldConfig {
+  readonly key: string
+  readonly label: ReactNode
+  readonly control: ReactNode
+  readonly htmlFor?: string
+  readonly labelWidth?: number | string
+  readonly colon?: boolean
+}
+
 export interface WorkspaceListSearchConfig {
-  readonly items: readonly ReactNode[]
+  readonly items?: readonly ReactNode[]
+  readonly fields?: readonly WorkspaceSearchFieldConfig[]
   readonly defaultVisibleCount?: number
   readonly onSearch?: () => void
   readonly onReset?: () => void
@@ -446,8 +504,34 @@ export function buildWorkspacePageItems(
   return items
 }
 
+export function WorkspaceSearchField({
+  label,
+  children,
+  htmlFor,
+  labelWidth,
+  colon = true,
+  className,
+}: WorkspaceSearchFieldProps) {
+  const { isEn } = usePlatformLocale()
+  const rootClassName = className ? `se-tl-search-field ${className}` : 'se-tl-search-field'
+  return (
+    <div className={rootClassName}>
+      <label
+        className="se-tl-search-label"
+        htmlFor={htmlFor}
+        style={labelWidth !== undefined ? { width: labelWidth } : undefined}
+      >
+        <span className="se-tl-search-label-text">{label}</span>
+        {colon && <span className="se-tl-search-colon">{isEn ? ':' : '：'}</span>}
+      </label>
+      <div className="se-tl-search-control">{children}</div>
+    </div>
+  )
+}
+
 export function WorkspaceSearchBar({
   items,
+  fields,
   defaultVisibleCount = 4,
   onSearch,
   onReset,
@@ -458,9 +542,25 @@ export function WorkspaceSearchBar({
 }: WorkspaceListSearchConfig) {
   const { isEn } = usePlatformLocale()
   const [expanded, setExpanded] = useState(false)
-  const hasCollapsible = items.length > defaultVisibleCount
-  const visibleItems = !hasCollapsible || expanded ? items : items.slice(0, defaultVisibleCount)
-  const hiddenCount = Math.max(0, items.length - defaultVisibleCount)
+  const resolvedItems = useMemo<readonly ReactNode[]>(() => {
+    if (fields && fields.length > 0) {
+      return fields.map((field) => (
+        <WorkspaceSearchField
+          key={field.key}
+          label={field.label}
+          htmlFor={field.htmlFor}
+          labelWidth={field.labelWidth}
+          colon={field.colon}
+        >
+          {field.control}
+        </WorkspaceSearchField>
+      ))
+    }
+    return items ?? []
+  }, [fields, items])
+  const hasCollapsible = resolvedItems.length > defaultVisibleCount
+  const visibleItems = !hasCollapsible || expanded ? resolvedItems : resolvedItems.slice(0, defaultVisibleCount)
+  const hiddenCount = Math.max(0, resolvedItems.length - defaultVisibleCount)
   const resolvedSearchLabel = searchLabel ?? (isEn ? 'Search' : '查询')
   const resolvedResetLabel = resetLabel ?? (isEn ? 'Reset' : '重置')
 
@@ -520,15 +620,15 @@ function resolvePageSizeOptions(
   customOptions: readonly number[] | undefined,
   currentPageSize: number,
 ): readonly number[] {
-  const merged = new Set<number>(DEFAULT_PAGE_SIZE_OPTIONS)
+  const merged = new Set<number>(DEFAULT_WORKSPACE_PAGE_SIZE_OPTIONS)
   if (customOptions) {
     for (const sz of customOptions) {
-      if (Number.isFinite(sz) && sz >= 1 && sz <= MAX_PAGE_SIZE) {
+      if (Number.isFinite(sz) && sz >= MIN_PAGE_SIZE_OPTION && sz <= MAX_PAGE_SIZE) {
         merged.add(Math.floor(sz))
       }
     }
   }
-  if (Number.isFinite(currentPageSize) && currentPageSize >= 1 && currentPageSize <= MAX_PAGE_SIZE) {
+  if (Number.isFinite(currentPageSize) && currentPageSize >= MIN_PAGE_SIZE_OPTION && currentPageSize <= MAX_PAGE_SIZE) {
     merged.add(Math.floor(currentPageSize))
   }
   return [...merged].sort((a, b) => a - b)
@@ -546,7 +646,7 @@ function TopPaginationBar({
   const { isEn } = usePlatformLocale()
   const isPage = pagination?.mode === 'page'
   const safeTotal = isPage ? Math.max(pagination.total, 0) : 0
-  const safePageSize = isPage ? Math.min(MAX_PAGE_SIZE, Math.max(pagination.pageSize, 1)) : 20
+  const safePageSize = isPage ? Math.min(MAX_PAGE_SIZE, Math.max(pagination.pageSize, 1)) : DEFAULT_WORKSPACE_PAGE_SIZE
   const totalPages = isPage ? Math.max(1, Math.ceil(safeTotal / safePageSize)) : 1
   const current = isPage ? Math.min(totalPages, Math.max(1, pagination.current)) : 1
 
@@ -570,7 +670,7 @@ function TopPaginationBar({
   const pageItems = isPage ? buildWorkspacePageItems(current, totalPages, isEn) : []
   const sizeOptions = isPage
     ? resolvePageSizeOptions(pagination.pageSizeOptions, safePageSize)
-    : DEFAULT_PAGE_SIZE_OPTIONS
+    : DEFAULT_WORKSPACE_PAGE_SIZE_OPTIONS
 
   return (
     <div data-region="pagination" className="se-tl-pagination-bar">
@@ -795,7 +895,7 @@ export function WorkspaceList({
   const listContextValue = useMemo(
     () => ({
       pageCurrent: pagination?.mode === 'page' ? Math.max(1, pagination.current) : 1,
-      pageSize: pagination?.mode === 'page' ? Math.max(1, pagination.pageSize) : 20,
+      pageSize: pagination?.mode === 'page' ? Math.max(1, pagination.pageSize) : DEFAULT_WORKSPACE_PAGE_SIZE,
       onSelectedCountChange: setSelectedCount,
     }),
     [pagination],

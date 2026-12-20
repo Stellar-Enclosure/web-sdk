@@ -6,7 +6,14 @@ import { initI18n } from '../i18n'
 import { AdminThemeProvider } from '../theme/ThemeProvider'
 import { designTokens } from '../theme/tokens'
 import { PageTemplate } from './PageTemplate'
-import { WorkspaceList, buildWorkspacePageItems, validatePureDateRange } from './WorkspaceList'
+import {
+  DEFAULT_WORKSPACE_PAGE_SIZE,
+  DEFAULT_WORKSPACE_PAGE_SIZE_OPTIONS,
+  WorkspaceList,
+  WorkspaceSearchField,
+  buildWorkspacePageItems,
+  validatePureDateRange,
+} from './WorkspaceList'
 
 beforeAll(async () => {
   await initI18n({ lng: 'zh-CN', resources: { 'zh-CN': {} } })
@@ -337,8 +344,8 @@ describe('WorkspaceList unified top-pagination layout, collapsible search, and p
           pagination={{
             mode: 'page',
             current: 1,
-            pageSize: 20,
-            total: 42,
+            pageSize: 50,
+            total: 120,
             onChange: onPageChange,
           }}
         />
@@ -353,7 +360,7 @@ describe('WorkspaceList unified top-pagination layout, collapsible search, and p
     expect(screen.getByText(/3 pages/)).toBeInTheDocument()
     expect(screen.getByLabelText('Previous page')).toBeInTheDocument()
     expect(screen.getByLabelText('Next page')).toBeInTheDocument()
-    expect(screen.getByText('20 / page')).toBeInTheDocument()
+    expect(screen.getByText('50 / page')).toBeInTheDocument()
 
     fireEvent.click(screen.getByText('Expand (1)'))
     expect(screen.getByText('Collapse')).toBeInTheDocument()
@@ -361,5 +368,74 @@ describe('WorkspaceList unified top-pagination layout, collapsible search, and p
     // Reset back to zh-CN so subsequent tests start cleanly
     fireEvent(window, new CustomEvent('stellar:locale-change', { detail: 'zh-CN' }))
     expect(screen.getByText('收起')).toBeInTheDocument()
+  })
+
+  it('defaults to 50 rows per page and omits 10 and 20 while preserving 50..10000 options', () => {
+    expect(DEFAULT_WORKSPACE_PAGE_SIZE).toBe(50)
+    expect(DEFAULT_WORKSPACE_PAGE_SIZE_OPTIONS).toEqual([50, 100, 500, 1000, 5000, 10000])
+    const onPageChange = vi.fn()
+    const { container } = render(
+      <div data-workbench-overlay-root="true">
+        <AdminThemeProvider>
+          <WorkspaceList
+            ariaLabel="默认分页列表"
+            table={<div>表格</div>}
+            pageState={{ loading: false, error: null, empty: false }}
+            pagination={{
+              mode: 'page',
+              current: 1,
+              pageSize: 50,
+              total: 500,
+              pageSizeOptions: [10, 20, 50, 100],
+              onChange: onPageChange,
+            }}
+          />
+        </AdminThemeProvider>
+      </div>,
+    )
+
+    const sizeSelect = container.querySelector('.se-tl-pag-size-select') as HTMLElement
+    const selector =
+      (sizeSelect.querySelector('.ant-select-selector') as HTMLElement | null) ?? sizeSelect
+    fireEvent.mouseDown(selector)
+    expect(screen.queryByText('10 条/页')).not.toBeInTheDocument()
+    expect(screen.queryByText('20 条/页')).not.toBeInTheDocument()
+    expect(screen.getAllByText('50 条/页').length).toBeGreaterThanOrEqual(1)
+    expect(screen.getByText('100 条/页')).toBeInTheDocument()
+    expect(screen.getByText('500 条/页')).toBeInTheDocument()
+    expect(screen.getByText('1000 条/页')).toBeInTheDocument()
+    expect(screen.getByText('5000 条/页')).toBeInTheDocument()
+    expect(screen.getByText('10000 条/页')).toBeInTheDocument()
+  })
+
+  it('renders labeled search fields with localized colon via fields prop and WorkspaceSearchField', () => {
+    window.dispatchEvent(new CustomEvent('stellar:locale-change', { detail: 'zh-CN' }))
+    render(
+      <AdminThemeProvider>
+        <WorkspaceList
+          ariaLabel="标签筛选列表"
+          search={{
+            fields: [
+              { key: 'kw', label: '关键字', control: <Input placeholder="请输入" /> },
+            ],
+            onSearch: vi.fn(),
+            onReset: vi.fn(),
+          }}
+          table={<div>表格</div>}
+          pageState={{ loading: false, error: null, empty: false }}
+        />
+        <WorkspaceSearchField label="状态">
+          <Input placeholder="请选择" />
+        </WorkspaceSearchField>
+      </AdminThemeProvider>,
+    )
+
+    expect(screen.getByText('关键字')).toBeInTheDocument()
+    expect(screen.getByText('状态')).toBeInTheDocument()
+    expect(screen.getAllByText('：').length).toBe(2)
+
+    fireEvent(window, new CustomEvent('stellar:locale-change', { detail: 'en-US' }))
+    expect(screen.getAllByText(':').length).toBe(2)
+    fireEvent(window, new CustomEvent('stellar:locale-change', { detail: 'zh-CN' }))
   })
 })
