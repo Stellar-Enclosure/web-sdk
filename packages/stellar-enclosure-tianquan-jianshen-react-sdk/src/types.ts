@@ -1,5 +1,5 @@
-import type { ResourceDefinition, PermissionSnapshot, PermissionSnapshotContext, BackendFieldCatalog, FieldAccessState } from '@stellar-enclosure/stellar-enclosure-web-shared/permissions'
-export type { PermissionSnapshot, PermissionSnapshotContext, BackendFieldCatalog, FieldAccessState } from '@stellar-enclosure/stellar-enclosure-web-shared/permissions'
+import type { PermissionSnapshot, PermissionSnapshotContext, BackendFieldCatalog, FieldAccessState, FrontendResourceKind, FrontendResourceDefinition, FrontendNavigationNode, FieldAccessResult } from '@stellar-enclosure/stellar-enclosure-web-shared/permissions'
+export type { PermissionSnapshot, PermissionSnapshotContext, BackendFieldCatalog, FieldAccessState, FrontendResourceKind, FrontendResourceDefinition, FrontendNavigationNode, FieldAccessResult } from '@stellar-enclosure/stellar-enclosure-web-shared/permissions'
 
 export type BigintId = string
 export type InstantString = string
@@ -106,13 +106,6 @@ export interface Rbac3AboutView {
   readonly authVersion: number
   readonly policyVersion: number
 }
-
-export type FrontendResourceKind = ResourceDefinition['type']
-export type FrontendResourceDefinition = ResourceDefinition
-export interface FrontendNavigationNode extends ResourceDefinition {
-  readonly children: readonly FrontendNavigationNode[]
-}
-export type FieldAccessResult = FieldAccessState
 
 export interface ActiveRoleDescriptor {
   readonly roleId: BigintId

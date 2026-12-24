@@ -1,6 +1,6 @@
 {
   "name": "@stellar-enclosure/stellar-enclosure-web-shared",
-  "version": "0.1.24",
+  "version": "0.1.25",
   "type": "module",
   "files": [
     "dist",
@@ -17,7 +17,7 @@
     },
     "./vite-plugin": {
       "import": "./dist/vite-plugin.js",
-      "types": "./dist/vite/faviconPlugin.d.ts"
+      "types": "./dist/vite-plugin.d.ts"
     },
     "./permissions": {
       "types": "./dist/permissions/index.d.ts",

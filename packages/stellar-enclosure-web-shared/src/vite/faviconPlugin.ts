@@ -32,8 +32,13 @@ const locateFavicon = (explicit?: string): string | null => {
     dir = parent
   }
 
-  const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
-  candidates.push(resolve(packageRoot, 'favicon.png'), resolve(packageRoot, '..', 'favicon.png'))
+  const currentDir = dirname(fileURLToPath(import.meta.url))
+  const packageRoot = resolve(currentDir, '..', '..')
+  candidates.push(
+    resolve(currentDir, '..', 'favicon.png'),
+    resolve(packageRoot, 'favicon.png'),
+    resolve(packageRoot, '..', 'favicon.png'),
+  )
 
   for (const candidate of candidates) {
     if (candidate && existsSync(candidate)) return candidate

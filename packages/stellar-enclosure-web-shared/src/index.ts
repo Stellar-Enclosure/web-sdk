@@ -5,21 +5,80 @@ export { AdminThemeProvider, type AdminThemeProviderProps } from './theme/ThemeP
 // API
 export { createHttpClient, type HttpClient, type HttpClientConfig, type HttpRequestOptions, type ResourceRequestAuthority } from './api/httpClient'
 export { ApiError, classifyApiError, type ErrorClassification } from './api/errors'
+export {
+  createStellarApiClient,
+  StellarApiError,
+  type CreateStellarApiClientOptions,
+  type StellarApiClient,
+  type StellarApiEnvelope,
+  type StellarApiErrorOptions,
+  type StellarErrorCategory,
+  type StellarPageResult,
+  type StellarQueryParams,
+  type StellarQueryParamValue,
+  type StellarRecordsPageResult,
+  type StellarRequestOptions,
+} from './api/stellarApiClient'
 
 // Auth
 export {
-    createPublicOAuthClient,
-    isPublicOAuthSilentFrame,
-    relayPublicOAuthPopupCode,
-    PublicOAuthError,
-    type PublicOAuthClient,
-    type PublicOAuthClientOptions,
-    type PublicOAuthErrorCode,
-    type PublicOAuthIdentity,
-    type PublicOAuthLoginResult,
-    type PublicOAuthRegistration,
+  createPublicOAuthClient,
+  isPublicOAuthSilentFrame,
+  relayPublicOAuthPopupCode,
+  PublicOAuthError,
+  type PublicOAuthClient,
+  type PublicOAuthClientOptions,
+  type PublicOAuthErrorCode,
+  type PublicOAuthIdentity,
+  type PublicOAuthLoginResult,
+  type PublicOAuthRegistration,
 } from './auth/gatewayAuthClient'
 export { AuthRequestContext, type AuthRequestSnapshot } from './auth/authRequestContext'
+export {
+  TIANQUAN_TOKEN_KEY,
+  TIANQUAN_SESSION_HINT_KEY,
+  TIANQUAN_ACTIVE_TENANT_KEY,
+  TIANQUAN_AUTH_BROADCAST_CHANNEL,
+  TIANQUAN_REFRESH_LOCK_NAME,
+  TIANQUAN_SESSION_ISSUER,
+  STELLAR_OIDC_LOGIN_CALLBACK_PATH,
+  STELLAR_OIDC_POPUP_CALLBACK_PATH,
+  isEmbeddedInPortal,
+  parseJwtExpMs,
+  findTianquanHostBridge,
+  readTianquanAccessToken,
+  ensureTianquanAccessToken,
+  clearStandaloneTianquanToken,
+  logoutTianquanSession,
+  inspectTianquanSessionProfile,
+  loadTianquanSessionProfile,
+  readRuntimeOAuthConfig,
+  readRuntimeApiPrefix,
+  createStellarOAuthClient,
+  restoreStellarOAuthSession,
+  relayStellarPopupCallback,
+  buildStellarAuthHeaders,
+  subscribeTianquanSessionEvents,
+  resetTianquanSessionForTest,
+  type BuildStellarAuthHeadersOptions,
+  type EnsureTianquanAccessTokenOptions,
+  type LoadTianquanSessionProfileOptions,
+  type LogoutTianquanSessionOptions,
+  type StellarOAuthRegistration,
+  type StellarRuntimeOAuthConfig,
+  type StellarTianquanAuthBridge,
+  type StellarWindowRuntimeConfig,
+  type TianquanProfileInspectionResult,
+  type TianquanSessionProfile,
+} from './auth/tianquanSession'
+export {
+  TianquanSessionProvider,
+  useTianquanSession,
+  type TianquanLocalDevFallbackProfile,
+  type TianquanSessionContextValue,
+  type TianquanSessionProviderProps,
+  type TianquanSessionStatus,
+} from './auth/TianquanSessionProvider'
 
 // i18n
 export { initI18n, I18nProvider, useT, changeLanguage, currentLanguage, type I18nInitOptions } from './i18n'
@@ -38,8 +97,10 @@ export { clearPageI18nSessionCache, type PageI18nSessionCacheScope } from './i18
 export {
   TIANSHU_LOCALE_STORAGE_KEY,
   TIANSHU_LOCALE_CHANGE_EVENT,
+  SUPPORTED_PLATFORM_LOCALES,
   normalizePlatformLocale,
   isEnglishLocale,
+  getPortalLocaleHost,
   readPlatformLocale,
   writePlatformLocale,
   clearTianshuRuntimeI18nCache,
@@ -48,11 +109,17 @@ export {
   interpolateTianshuText,
   usePlatformLocale,
   useTianshuPageI18n,
-  type TianshuLocaleDescriptor,
-  type TianshuRuntimePagesPayload,
+  createStellarAppI18n,
+  ensureStellarAppI18n,
+  type CreateStellarAppI18nOptions,
+  type StellarAppI18n,
+  type StellarI18nCatalogs,
   type TianshuFallbackCatalog,
-  type TianshuTranslateVars,
+  type TianshuLocaleDescriptor,
+  type TianshuLocaleHost,
+  type TianshuRuntimePagesPayload,
   type TianshuTranslateFn,
+  type TianshuTranslateVars,
   type UseTianshuPageI18nOptions,
 } from './i18n/tianshuI18nRuntime'
 
@@ -130,6 +197,26 @@ export type {
   EnterpriseLayoutConfig,
   EnterpriseLayoutLabels,
 } from './layout/types'
+
+// Unified Micro-Frontend App Shell
+export {
+  mountStellarConsole,
+  StellarConsoleApp,
+  buildStellarConsoleCatalogPages,
+  buildStellarConsoleNavigation,
+  extractRouteIdentityParams,
+  matchStellarConsolePage,
+  type MatchedStellarConsoleRoute,
+  type MountStellarConsoleOptions,
+  type StellarConsoleAppProps,
+  type StellarConsoleConfig,
+  type StellarConsoleDashboardSkeletonConfig,
+  type StellarConsoleMenuGroup,
+  type StellarConsoleMountHandle,
+  type StellarConsolePageDescriptor,
+  type StellarConsolePublicRoute,
+  type StellarConsoleRedirectDescriptor,
+} from './app-shell'
 
 // Hooks
 export { usePermission } from './hooks/usePermission'

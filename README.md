@@ -1,13 +1,13 @@
 # web-sdk
 
-Shared React UI, browser authentication and authorization SDKs for the Stellar Enclosure portal and five platform consoles. The two public SDKs move to **0.1.0** for direct browser access.
+Shared React UI, browser authentication, runtime i18n, typed API client, micro-frontend app shell, and authorization SDKs for the Stellar Enclosure portal (`portal`) and all 10 business consoles (`tianquan-web`, `tianshu-web`, `yuheng-web`, `yaoguang-web`, `tianji-web`, `tianxuan-web`, `chuanshe-web`, `zongren-web`, `bodu-web`, `liesi-web`). Current internal release versions: **`0.1.25`** (`web-shared`) and **`0.1.19`** (`tianquan-jianshen-react-sdk`).
 
 ## Packages and capabilities
 
-| Public package | Function | Source and usage |
-|---|---|---|
-| `@stellar-enclosure/stellar-enclosure-web-shared` | Theme tokens, enterprise header/footer/layout, page/loading/error components, typed HTTP/error handling, PUBLIC OAuth authorization code with PKCE, resource-bound Bearer Fetch, logout, i18n and shared hooks. Its `/vite-plugin` export supplies the favicon plugin. | [Package README](packages/stellar-enclosure-web-shared/README.md), [public exports](packages/stellar-enclosure-web-shared/src/index.ts) |
-| `@stellar-enclosure/stellar-enclosure-tianquan-jianshen-react-sdk` | Typed RBAC3 client/provider/state machine; role candidates and activation; permission, action and field guards; frontend resource/component registries and default-route selection. | [Package README](packages/stellar-enclosure-tianquan-jianshen-react-sdk/README.md), [public exports](packages/stellar-enclosure-tianquan-jianshen-react-sdk/src/index.ts) |
+| Public package | Version | Function | Source and usage |
+|---|---|---|---|
+| `@stellar-enclosure/stellar-enclosure-web-shared` | `0.1.25` | Theme tokens, `EnterpriseLayout`, `WorkspaceList` / `WorkspaceTable`, unified Tianquan session & Portal auth bridge (`TianquanSessionProvider`, `useTianquanSession`), upgraded Tianshu runtime i18n (`createStellarAppI18n`, `usePlatformLocale`, `useTianshuPageI18n`), unified HTTP envelope client (`createStellarApiClient`, `StellarApiError`), micro-frontend app shell (`mountStellarConsole`, `StellarConsoleApp`), static permission declarations + `FrontendResourceRegistry` (`/permissions`), and Vite preset (`defineStellarViteConfig`, `egonFaviconPlugin` at `/vite-plugin`). | [Package README](packages/stellar-enclosure-web-shared/README.md), [public exports](packages/stellar-enclosure-web-shared/src/index.ts) |
+| `@stellar-enclosure/stellar-enclosure-tianquan-jianshen-react-sdk` | `0.1.19` | Typed RBAC3 client/provider/state machine; role candidates and activation; permission, action and field guards; frontend resource/component registries and default-route selection. | [Package README](packages/stellar-enclosure-tianquan-jianshen-react-sdk/README.md), [public exports](packages/stellar-enclosure-tianquan-jianshen-react-sdk/src/index.ts) |
 
 The shared package is consumed by `portal`, `tianshu-web`, `yuheng-web`, `yaoguang-web`, `tianquan-jianshen-web` and `tianquan-shoubing-web`; the Jianshen console also consumes the RBAC3 SDK. Shared UI renders navigation supplied by the application; Jianshen-specific authorization belongs to the RBAC3 SDK. Browser guards support UI behavior while server-side authorization remains authoritative.
 

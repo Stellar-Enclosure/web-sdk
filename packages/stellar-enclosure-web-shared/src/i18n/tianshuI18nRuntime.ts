@@ -1,7 +1,20 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import i18next from 'i18next'
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { readTianquanAccessToken } from '../auth/tianquanSession'
+import { changeLanguage, initI18n } from './index'
 
 export const TIANSHU_LOCALE_STORAGE_KEY = 'stellar.portal.tianshu.locale'
 export const TIANSHU_LOCALE_CHANGE_EVENT = 'stellar:locale-change'
+export const SUPPORTED_PLATFORM_LOCALES = ['zh-CN', 'en-US'] as const
+
+export interface TianshuLocaleHost {
+  readonly getPreferredLocale?: () => string | undefined
+  readonly connect?: (options: {
+    locale: string
+    locales: readonly string[]
+    changeLocale: (locale: string) => Promise<boolean>
+  }) => (() => void) | void
+}
 
 export interface TianshuLocaleDescriptor {
   readonly localeCode: string
@@ -36,6 +49,34 @@ export interface UseTianshuPageI18nOptions {
   readonly getAccessToken?: () => string | null | undefined
 }
 
+export type StellarI18nCatalogs = Readonly<
+  Record<string, Readonly<Record<string, Readonly<Record<string, string>>>>>
+>
+
+export interface CreateStellarAppI18nOptions {
+  readonly appCode: string
+  readonly catalogs: StellarI18nCatalogs
+  readonly runtimePageCodes?: readonly string[]
+  readonly defaultNS?: string
+  readonly baseUrl?: string
+  readonly autoInit?: boolean
+}
+
+export interface StellarAppI18n {
+  readonly appCode: string
+  readonly runtimePageCodes: readonly string[]
+  readonly ensureInitialized: () => Promise<string>
+  readonly mergeRemoteBundle: (locale?: string, signal?: AbortSignal) => Promise<void>
+  readonly setLocale: (nextLocale: string) => Promise<string>
+  readonly getLocale: () => string
+  readonly useLocale: () => ReturnType<typeof usePlatformLocale>
+  readonly usePageI18n: (
+    pageCodes?: string | readonly string[],
+    options?: Omit<UseTianshuPageI18nOptions, 'appCode' | 'baseUrl'>,
+  ) => ReturnType<typeof useTianshuPageI18n>
+  readonly resetForTest: () => void
+}
+
 const LOCALE_TAG_PATTERN = /^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/
 const CACHE_TTL_MS = 30_000
 
@@ -48,9 +89,19 @@ const pagesCache = new Map<string, CachedEntry<TianshuRuntimePagesPayload>>()
 const inflightPages = new Map<string, Promise<TianshuRuntimePagesPayload>>()
 let localesCache: CachedEntry<readonly TianshuLocaleDescriptor[]> | null = null
 
+function isRecord(val: unknown): val is Record<string, unknown> {
+  return typeof val === 'object' && val !== null && !Array.isArray(val)
+}
+
 export function normalizePlatformLocale(raw: unknown): string {
-  if (typeof raw !== 'string') return 'zh-CN'
-  const trimmed = raw.trim()
+  const candidate =
+    typeof raw === 'string'
+      ? raw
+      : isRecord(raw) && typeof raw.locale === 'string'
+        ? raw.locale
+        : null
+  if (candidate === null) return 'zh-CN'
+  const trimmed = candidate.trim()
   if (!trimmed || trimmed.length > 64 || !LOCALE_TAG_PATTERN.test(trimmed)) return 'zh-CN'
   if (trimmed.toLowerCase().startsWith('en')) return 'en-US'
   if (trimmed.toLowerCase().startsWith('zh')) return 'zh-CN'
@@ -61,7 +112,28 @@ export function isEnglishLocale(locale: string): boolean {
   return locale.toLowerCase().startsWith('en')
 }
 
+export function getPortalLocaleHost(): TianshuLocaleHost | undefined {
+  if (typeof window === 'undefined') return undefined
+  try {
+    const win = window as unknown as {
+      $wujie?: { props?: { tianshuLocaleHost?: TianshuLocaleHost } }
+      __WUJIE?: { props?: { tianshuLocaleHost?: TianshuLocaleHost } }
+    }
+    return win.$wujie?.props?.tianshuLocaleHost ?? win.__WUJIE?.props?.tianshuLocaleHost
+  } catch {
+    return undefined
+  }
+}
+
 export function readPlatformLocale(): string {
+  try {
+    const hostLocale = getPortalLocaleHost()?.getPreferredLocale?.()
+    if (hostLocale && hostLocale.trim()) {
+      return normalizePlatformLocale(hostLocale)
+    }
+  } catch {
+    // Ignore Wujie host probe errors
+  }
   try {
     const own = window.localStorage.getItem(TIANSHU_LOCALE_STORAGE_KEY)
     if (own) return normalizePlatformLocale(own)
@@ -76,49 +148,197 @@ export function readPlatformLocale(): string {
   } catch {
     // Ignore cross-origin parent access
   }
-  try {
-    const host = (window as unknown as {
-      $wujie?: { props?: { tianshuLocaleHost?: { getPreferredLocale?: () => string | undefined } } }
-    }).$wujie?.props?.tianshuLocaleHost
-    const hostLocale = host?.getPreferredLocale?.()
-    if (hostLocale) return normalizePlatformLocale(hostLocale)
-  } catch {
-    // Ignore Wujie host probe errors
-  }
   return 'zh-CN'
+}
+
+// ============================================================================
+// Singleton External Store & Reference-Counted Wujie / Storage / Event Bridge
+// ============================================================================
+
+let activeLocale: string = typeof window !== 'undefined' ? readPlatformLocale() : 'zh-CN'
+let runtimeOverlayRevision = 0
+let bridgeRefCount = 0
+let bridgeCleanup: (() => void) | undefined
+
+const localeListeners = new Set<() => void>()
+const appLocaleSyncCallbacks = new Set<(locale: string) => Promise<void>>()
+
+function notifyLocaleListeners(): void {
+  for (const listener of localeListeners) {
+    listener()
+  }
+}
+
+function subscribePlatformLocaleStore(listener: () => void): () => void {
+  localeListeners.add(listener)
+  return () => {
+    localeListeners.delete(listener)
+  }
+}
+
+function getPlatformLocaleSnapshot(): string {
+  if (bridgeRefCount === 0 && typeof window !== 'undefined') {
+    activeLocale = readPlatformLocale()
+  }
+  return `${activeLocale}:${runtimeOverlayRevision}`
+}
+
+async function applyPlatformLocaleEverywhere(
+  nextLocale: unknown,
+  persistAndBroadcast: boolean,
+): Promise<string> {
+  const normalized = normalizePlatformLocale(nextLocale)
+  const changed = activeLocale !== normalized
+  activeLocale = normalized
+
+  try {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(TIANSHU_LOCALE_STORAGE_KEY, normalized)
+    }
+  } catch {
+    // Ignore storage access restrictions
+  }
+
+  try {
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = normalized
+    }
+  } catch {
+    // Ignore non-DOM environments
+  }
+
+  if (persistAndBroadcast) {
+    try {
+      window.dispatchEvent(new CustomEvent(TIANSHU_LOCALE_CHANGE_EVENT, { detail: normalized }))
+    } catch {
+      // Ignore non-DOM environments
+    }
+    try {
+      if (window.parent && window.parent !== window) {
+        window.parent.localStorage.setItem(TIANSHU_LOCALE_STORAGE_KEY, normalized)
+        window.parent.dispatchEvent(
+          new CustomEvent(TIANSHU_LOCALE_CHANGE_EVENT, { detail: normalized }),
+        )
+      }
+    } catch {
+      // Ignore cross-origin parent access
+    }
+  }
+
+  if (changed) {
+    notifyLocaleListeners()
+  }
+
+  if (appLocaleSyncCallbacks.size > 0) {
+    await Promise.all(
+      Array.from(appLocaleSyncCallbacks, (syncFn) => syncFn(normalized)),
+    )
+  } else if (i18next.isInitialized && i18next.language !== normalized) {
+    await changeLanguage(normalized)
+  }
+
+  notifyLocaleListeners()
+  return normalized
 }
 
 export function writePlatformLocale(nextLocale: string): string {
   const normalized = normalizePlatformLocale(nextLocale)
-  try {
-    window.localStorage.setItem(TIANSHU_LOCALE_STORAGE_KEY, normalized)
-  } catch {
-    // Ignore storage access restrictions
-  }
-  try {
-    document.documentElement.lang = normalized
-    window.dispatchEvent(new CustomEvent(TIANSHU_LOCALE_CHANGE_EVENT, { detail: normalized }))
-  } catch {
-    // Ignore non-DOM environments
-  }
-  try {
-    if (window.parent && window.parent !== window) {
-      window.parent.localStorage.setItem(TIANSHU_LOCALE_STORAGE_KEY, normalized)
-      window.parent.dispatchEvent(new CustomEvent(TIANSHU_LOCALE_CHANGE_EVENT, { detail: normalized }))
-    }
-  } catch {
-    // Ignore cross-origin parent access
-  }
+  void applyPlatformLocaleEverywhere(normalized, true)
   return normalized
+}
+
+function attachGlobalLocaleBridge(): () => void {
+  if (typeof window === 'undefined') {
+    return () => {}
+  }
+
+  bridgeRefCount += 1
+  if (bridgeRefCount === 1) {
+    const initial = readPlatformLocale()
+    if (initial !== activeLocale) {
+      void applyPlatformLocaleEverywhere(initial, false)
+    } else if (appLocaleSyncCallbacks.size > 0) {
+      for (const syncFn of appLocaleSyncCallbacks) {
+        void syncFn(activeLocale)
+      }
+    }
+
+    const handleStorage = (ev: StorageEvent) => {
+      if (!ev.key || ev.key === TIANSHU_LOCALE_STORAGE_KEY) {
+        const next = readPlatformLocale()
+        if (next !== activeLocale) {
+          void applyPlatformLocaleEverywhere(next, false)
+        }
+      }
+    }
+
+    const handleCustom = (ev: Event) => {
+      const detail = (ev as CustomEvent<unknown>).detail
+      const next = detail ? normalizePlatformLocale(detail) : readPlatformLocale()
+      if (next !== activeLocale) {
+        void applyPlatformLocaleEverywhere(next, false)
+      }
+    }
+
+    window.addEventListener('storage', handleStorage)
+    window.addEventListener(TIANSHU_LOCALE_CHANGE_EVENT, handleCustom)
+
+    let removeParentListener: (() => void) | undefined
+    try {
+      if (window.parent && window.parent !== window) {
+        const parentWin = window.parent
+        parentWin.addEventListener(TIANSHU_LOCALE_CHANGE_EVENT, handleCustom)
+        removeParentListener = () =>
+          parentWin.removeEventListener(TIANSHU_LOCALE_CHANGE_EVENT, handleCustom)
+      }
+    } catch {
+      // Ignore cross-origin parent
+    }
+
+    const host = getPortalLocaleHost()
+    const disconnectHost = host?.connect?.({
+      locale: activeLocale,
+      locales: SUPPORTED_PLATFORM_LOCALES,
+      changeLocale: async (incoming: string) => {
+        await applyPlatformLocaleEverywhere(incoming, false)
+        return true
+      },
+    })
+
+    bridgeCleanup = () => {
+      if (typeof disconnectHost === 'function') {
+        disconnectHost()
+      }
+      window.removeEventListener('storage', handleStorage)
+      window.removeEventListener(TIANSHU_LOCALE_CHANGE_EVENT, handleCustom)
+      removeParentListener?.()
+    }
+  }
+
+  return () => {
+    bridgeRefCount = Math.max(0, bridgeRefCount - 1)
+    if (bridgeRefCount === 0) {
+      bridgeCleanup?.()
+      bridgeCleanup = undefined
+    }
+  }
 }
 
 export function clearTianshuRuntimeI18nCache(): void {
   pagesCache.clear()
   inflightPages.clear()
   localesCache = null
+  runtimeOverlayRevision = 0
+  if (typeof window !== 'undefined') {
+    activeLocale = readPlatformLocale()
+  }
 }
 
 function resolveDefaultAccessToken(): string | null {
+  const hostOrSessionToken = readTianquanAccessToken()
+  if (hostOrSessionToken && hostOrSessionToken.trim()) {
+    return hostOrSessionToken.trim()
+  }
   const keys = ['stellar.tianquan.access_token', 'tianquan_access_token', 'access_token']
   for (const key of keys) {
     try {
@@ -135,6 +355,17 @@ function normalizeBaseUrl(baseUrl?: string): string {
   const raw = (baseUrl ?? '/tianshu').trim()
   if (!raw || raw === '/') return ''
   return raw.replace(/\/+$/, '')
+}
+
+function extractCleanStringMap(raw: unknown): Record<string, string> {
+  if (!isRecord(raw)) return {}
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === 'string' && v.trim()) {
+      out[k] = v
+    }
+  }
+  return out
 }
 
 export async function fetchTianshuRuntimeLocales(
@@ -171,7 +402,7 @@ export async function fetchTianshuRuntimePages(options: {
 }): Promise<TianshuRuntimePagesPayload> {
   const cleanedCodes = [...new Set(options.pageCodes.map((c) => c.trim()).filter(Boolean))]
   const locale = normalizePlatformLocale(options.locale)
-  if (cleanedCodes.length === 0) {
+  if (cleanedCodes.length === 0 || typeof globalThis.fetch !== 'function') {
     return { locale, defaultLocale: 'zh-CN', pages: {}, elements: {} }
   }
   const appCode = options.appCode?.trim() ?? ''
@@ -195,7 +426,10 @@ export async function fetchTianshuRuntimePages(options: {
   params.set('locale', locale)
   if (appCode) params.set('appCode', appCode)
 
-  const headers: Record<string, string> = { Accept: 'application/json' }
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    'Accept-Language': locale,
+  }
   const token = options.accessToken !== undefined ? options.accessToken : resolveDefaultAccessToken()
   if (token) {
     headers.Authorization = `Bearer ${token}`
@@ -211,15 +445,34 @@ export async function fetchTianshuRuntimePages(options: {
       if (!resp.ok) {
         throw new Error(`Tianshu runtime pages failed (${resp.status})`)
       }
-      const envelope = (await resp.json()) as { success?: boolean; data?: TianshuRuntimePagesPayload }
-      if (!envelope?.success || !envelope.data) {
+      const envelope = (await resp.json()) as {
+        success?: boolean
+        data?: {
+          locale?: string
+          defaultLocale?: string
+          pages?: unknown
+          elements?: unknown
+        }
+      }
+      if (!envelope || envelope.success === false || !isRecord(envelope.data)) {
         throw new Error('Invalid Tianshu runtime pages envelope')
       }
+      const pages: Record<string, Record<string, string>> = {}
+      if (isRecord(envelope.data.pages)) {
+        for (const [pageCode, entries] of Object.entries(envelope.data.pages)) {
+          const clean = extractCleanStringMap(entries)
+          if (Object.keys(clean).length > 0) {
+            pages[pageCode] = clean
+          }
+        }
+      }
+      const elements = extractCleanStringMap(envelope.data.elements)
       const result: TianshuRuntimePagesPayload = {
-        locale: envelope.data.locale ?? locale,
-        defaultLocale: envelope.data.defaultLocale ?? 'zh-CN',
-        pages: envelope.data.pages ?? {},
-        elements: envelope.data.elements ?? {},
+        locale: typeof envelope.data.locale === 'string' ? envelope.data.locale : locale,
+        defaultLocale:
+          typeof envelope.data.defaultLocale === 'string' ? envelope.data.defaultLocale : 'zh-CN',
+        pages,
+        elements,
       }
       pagesCache.set(cacheKey, { data: result, expiresAt: Date.now() + CACHE_TTL_MS })
       return result
@@ -241,46 +494,22 @@ export function interpolateTianshuText(template: string, vars?: TianshuTranslate
 }
 
 export function usePlatformLocale() {
-  const [locale, setLocaleState] = useState<string>(() => readPlatformLocale())
+  const snapshotKey = useSyncExternalStore(
+    subscribePlatformLocaleStore,
+    getPlatformLocaleSnapshot,
+    getPlatformLocaleSnapshot,
+  )
+  const locale = snapshotKey.split(':')[0] || activeLocale
 
-  useEffect(() => {
-    const syncFromStorage = () => {
-      setLocaleState(readPlatformLocale())
-    }
-    const handleCustom = (ev: Event) => {
-      const detail = (ev as CustomEvent<unknown>).detail
-      setLocaleState(detail ? normalizePlatformLocale(detail) : readPlatformLocale())
-    }
-
-    window.addEventListener('storage', syncFromStorage)
-    window.addEventListener(TIANSHU_LOCALE_CHANGE_EVENT, handleCustom)
-
-    let removeParentListener: (() => void) | undefined
-    try {
-      if (window.parent && window.parent !== window) {
-        const parentWin = window.parent
-        parentWin.addEventListener(TIANSHU_LOCALE_CHANGE_EVENT, handleCustom)
-        removeParentListener = () => parentWin.removeEventListener(TIANSHU_LOCALE_CHANGE_EVENT, handleCustom)
-      }
-    } catch {
-      // Ignore cross-origin parent
-    }
-
-    return () => {
-      window.removeEventListener('storage', syncFromStorage)
-      window.removeEventListener(TIANSHU_LOCALE_CHANGE_EVENT, handleCustom)
-      removeParentListener?.()
-    }
-  }, [])
+  useEffect(() => attachGlobalLocaleBridge(), [])
 
   const setLocale = useCallback((next: string) => {
-    const applied = writePlatformLocale(next)
-    setLocaleState(applied)
+    writePlatformLocale(next)
   }, [])
 
   const toggleLocale = useCallback(() => {
-    setLocale(isEnglishLocale(locale) ? 'zh-CN' : 'en-US')
-  }, [locale, setLocale])
+    writePlatformLocale(isEnglishLocale(activeLocale) ? 'zh-CN' : 'en-US')
+  }, [])
 
   return {
     locale,
@@ -342,7 +571,8 @@ export function useTianshuPageI18n(
 
   const mergedElements = useMemo<Readonly<Record<string, string>>>(() => {
     const fallbackDefault = fallback?.['zh-CN'] ?? {}
-    const fallbackActive = fallback?.[locale] ?? (isEn ? fallback?.['en-US'] : fallback?.['zh-CN']) ?? {}
+    const fallbackActive =
+      fallback?.[locale] ?? (isEn ? fallback?.['en-US'] : fallback?.['zh-CN']) ?? {}
     const remoteElements = remoteState.requestKey === requestKey ? remoteState.elements : {}
     return {
       ...fallbackDefault,
@@ -353,7 +583,8 @@ export function useTianshuPageI18n(
 
   const t = useCallback<TianshuTranslateFn>(
     (elementKey, varsOrDefault, defaultText) => {
-      const vars = typeof varsOrDefault === 'object' && varsOrDefault !== null ? varsOrDefault : undefined
+      const vars =
+        typeof varsOrDefault === 'object' && varsOrDefault !== null ? varsOrDefault : undefined
       const inlineFallback = typeof varsOrDefault === 'string' ? varsOrDefault : defaultText
       const raw = mergedElements[elementKey] ?? inlineFallback ?? elementKey
       return interpolateTianshuText(raw, vars)
@@ -376,4 +607,150 @@ export function useTianshuPageI18n(
     loading,
     refresh,
   }
+}
+
+function toMutableResources(
+  catalogs: StellarI18nCatalogs,
+): Record<string, Record<string, Record<string, string>>> {
+  const out: Record<string, Record<string, Record<string, string>>> = {}
+  for (const [lng, nsMap] of Object.entries(catalogs)) {
+    const copiedNs: Record<string, Record<string, string>> = {}
+    for (const [ns, bundle] of Object.entries(nsMap)) {
+      copiedNs[ns] = { ...bundle }
+    }
+    out[lng] = copiedNs
+  }
+  return out
+}
+
+export function createStellarAppI18n(options: CreateStellarAppI18nOptions): StellarAppI18n {
+  const appCode = options.appCode.trim()
+  const defaultNS = options.defaultNS ?? 'common'
+  const baseUrl = options.baseUrl
+  const runtimePageCodes =
+    options.runtimePageCodes ?? (appCode ? ['common', `${appCode}.common`] : ['common'])
+
+  const registerCatalogBundles = () => {
+    if (!i18next.isInitialized) return
+    for (const [lng, nsMap] of Object.entries(options.catalogs)) {
+      for (const [ns, entries] of Object.entries(nsMap)) {
+        i18next.addResourceBundle(lng, ns, entries, true, true)
+      }
+    }
+  }
+
+  const mergeRemoteBundle = async (locale?: string, signal?: AbortSignal): Promise<void> => {
+    const targetLocale = normalizePlatformLocale(locale ?? activeLocale)
+    try {
+      const payload = await fetchTianshuRuntimePages({
+        pageCodes: runtimePageCodes,
+        locale: targetLocale,
+        appCode,
+        baseUrl,
+        signal,
+      })
+      if (!i18next.isInitialized) return
+      let mergedAny = false
+      for (const [pageCode, entries] of Object.entries(payload.pages)) {
+        if (Object.keys(entries).length === 0) continue
+        i18next.addResourceBundle(targetLocale, pageCode, entries, true, true)
+        if (pageCode === `${appCode}.common` || pageCode === 'common') {
+          i18next.addResourceBundle(targetLocale, defaultNS, entries, true, true)
+        }
+        mergedAny = true
+      }
+      if (!mergedAny && Object.keys(payload.elements).length > 0) {
+        i18next.addResourceBundle(targetLocale, defaultNS, payload.elements, true, true)
+        mergedAny = true
+      }
+      if (mergedAny) {
+        runtimeOverlayRevision += 1
+        i18next.emit('loaded', { [targetLocale]: true })
+        notifyLocaleListeners()
+      }
+    } catch {
+      // Non-blocking remote Tianshu bundle merge: silently retain local catalogs
+    }
+  }
+
+  const syncAppLocale = async (targetLocale: string): Promise<void> => {
+    const normalized = normalizePlatformLocale(targetLocale)
+    if (i18next.isInitialized) {
+      if (i18next.language !== normalized) {
+        await changeLanguage(normalized)
+      }
+      void mergeRemoteBundle(normalized)
+    }
+  }
+
+  appLocaleSyncCallbacks.add(syncAppLocale)
+
+  const ensureInitialized = async (): Promise<string> => {
+    const initialLocale = typeof window !== 'undefined' ? readPlatformLocale() : 'zh-CN'
+    activeLocale = initialLocale
+    await initI18n({
+      defaultNS,
+      lng: initialLocale,
+      resources: toMutableResources(options.catalogs),
+    })
+    registerCatalogBundles()
+    if (i18next.isInitialized && i18next.language !== initialLocale) {
+      await changeLanguage(initialLocale)
+    }
+    notifyLocaleListeners()
+    void mergeRemoteBundle(initialLocale)
+    return initialLocale
+  }
+
+  const setLocale = async (nextLocale: string): Promise<string> => {
+    return applyPlatformLocaleEverywhere(nextLocale, true)
+  }
+
+  const getLocale = (): string => {
+    if (bridgeRefCount === 0 && typeof window !== 'undefined') {
+      activeLocale = readPlatformLocale()
+    }
+    return activeLocale
+  }
+
+  const usePageI18n: StellarAppI18n['usePageI18n'] = (
+    pageCodes = runtimePageCodes,
+    hookOptions = {},
+  ) => {
+    return useTianshuPageI18n(pageCodes, {
+      ...hookOptions,
+      appCode,
+      baseUrl,
+    })
+  }
+
+  const resetForTest = (): void => {
+    clearTianshuRuntimeI18nCache()
+    registerCatalogBundles()
+  }
+
+  if (options.autoInit !== false && typeof window !== 'undefined') {
+    void ensureInitialized()
+  }
+
+  return {
+    appCode,
+    runtimePageCodes,
+    ensureInitialized,
+    mergeRemoteBundle,
+    setLocale,
+    getLocale,
+    useLocale: usePlatformLocale,
+    usePageI18n,
+    resetForTest,
+  }
+}
+
+export async function ensureStellarAppI18n(
+  appOrOptions: StellarAppI18n | CreateStellarAppI18nOptions,
+): Promise<string> {
+  if ('ensureInitialized' in appOrOptions) {
+    return appOrOptions.ensureInitialized()
+  }
+  return createStellarAppI18n({ ...appOrOptions, autoInit: false }).ensureInitialized()
 }

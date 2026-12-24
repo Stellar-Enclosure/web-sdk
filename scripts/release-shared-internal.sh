@@ -17,9 +17,9 @@ test "$(git rev-parse HEAD)" = "$CI_COMMIT_SHA"
 test -z "$(git status --porcelain)"
 
 shared_package=@stellar-enclosure/stellar-enclosure-web-shared
-shared_version=0.1.24
+shared_version=$(node -p "require('./packages/stellar-enclosure-web-shared/package.json').version")
 react_package=@stellar-enclosure/stellar-enclosure-tianquan-jianshen-react-sdk
-react_version=0.1.18
+react_version=$(node -p "require('./packages/stellar-enclosure-tianquan-jianshen-react-sdk/package.json').version")
 node --input-type=commonjs - "$shared_package" "$shared_version" "$react_package" "$react_version" <<'NODE'
 const [sharedName, sharedVersion, reactName, reactVersion] = process.argv.slice(2)
 const lock = require('./package-lock.json')
@@ -29,7 +29,7 @@ for (const [path, name, version] of [[sharedPath, sharedName, sharedVersion], [r
   const manifest = require('./' + path + '/package.json')
   const entry = lock.packages[path]
   const link = lock.packages['node_modules/' + name]
-  if (manifest.name !== name || manifest.version !== version || entry?.name !== name
+  if (!/^\d+\.\d+\.\d+$/.test(version) || manifest.name !== name || manifest.version !== version || entry?.name !== name
       || entry.version !== version || link?.link !== true || link.resolved !== path) {
     throw new Error('Unexpected workspace release: ' + name)
   }

@@ -7,13 +7,13 @@ Tianquan-Jianshen）以及 `stellar-enclosure-platform-admin-portal` 微前端�
 
 - **Layout**：`EnterpriseLayout` / `EnterpriseHeader` / `EnterpriseFooter` 及完整 TypeScript 类型。平台通过 config 传入平台名、Logo、导航菜单、用户信息与全局操作区，Header 自动按当前路由高亮（最长前缀匹配），窄屏自动切换抽屉导航，Layout 保证最小高度与贴底 Footer。
 - **Theme**：`AdminThemeProvider`、`designTokens`、`injectTokens`。
-- **API**：`createHttpClient`、`ApiError`、`classifyApiError`。对于约定成功时返回空 HTTP 200 的接口，可调用 `client.request(path, init, {allowEmptyResponse: true})`；非法 JSON 和失败状态仍报错，默认仍要求 JSON 或 HTTP 204。
-- **Auth** 使用 `createPublicOAuthClient`、`AuthRequestContext` 与 `PublicOAuthError`。每个 Resource 绑定租户 issuer、PUBLIC client、精确回调与 API 地址。授权码通过 S256 PKCE 交换，业务令牌留在当前页面内存。
-- **Permissions**：独立 `/permissions` 入口提供类型化静态声明、`ResourceKey<T>` 与不依赖 React 的 `evaluateRequirement`。AST 导出和固定合同制品准备见 [离线工具说明](../../scripts/permissions/README.md)。
-- **i18n**：`initI18n`、`I18nProvider`、`useT`、`changeLanguage`、`currentLanguage`，以及读取 Tianshu 已发布页面语言包的 `createPageI18nLoader`。
-- **Components / Hooks**：`PageHeader`、`PageState`、`PageTemplate`、`ListTemplateSettings`、`ListColumnSettings`、`ListColumnSelector`、
-  `AppErrorBoundary`、`usePermission`、`useFeatureQuery`。
-- **Vite 插件**（`@stellar-enclosure/stellar-enclosure-web-shared/vite-plugin`）：`egonFaviconPlugin()`，统一为四个控制台与 Portal 宿主注入 `stellar-enclosure-platform/favicon.png`（dev/preview 中间件 + index.html 注入 + build 产物输出）。
+- **Auth & Tianquan Session**：`TianquanSessionProvider`、`useTianquanSession`、`loadTianquanSessionProfile`、`ensureTianquanAccessToken`、`readTianquanAccessToken`（支持 Portal 宿主 `__STELLAR_TIANQUAN_AUTH__` 桥接、内存令牌与旧 `localStorage` 自动清理迁移、`BroadcastChannel` + `navigator.locks` 跨标签页单飞续期），同时完整保留 `createPublicOAuthClient`、`AuthRequestContext` 与 `PublicOAuthError`。
+- **API**：`createStellarApiClient`、`StellarApiError`（统一响应信封解包、语种头与 Bearer 注入、401 单次强制续期重试），同时保留 `createHttpClient`、`ApiError`、`classifyApiError`。
+- **Permissions**：独立 `/permissions` 入口提供类型化静态声明、`ResourceKey<T>`、不依赖 React 的 `evaluateRequirement` 与 `FrontendResourceRegistry`。AST 导出和固定合同制品准备见 [离线工具说明](../../scripts/permissions/README.md)。
+- **i18n & 天枢运行时**：`createStellarAppI18n`、`ensureStellarAppI18n`、`usePlatformLocale`（`useSyncExternalStore` + `tianshuLocaleHost` 双向同步）、`useTianshuPageI18n`、`fetchTianshuRuntimePages`，以及 `initI18n`、`I18nProvider`、`useT`、`changeLanguage`、`currentLanguage`、`createPageI18nLoader`。
+- **App Shell**：`mountStellarConsole`、`StellarConsoleApp`（统一 Wujie / 独立挂载、声明式路由与菜单分组、Workbench 目录桥接与页面级权限裁剪）。
+- **Components / Hooks**：`PageHeader`、`PageState`、`PageTemplate`、`WorkspaceList`、`WorkspaceTable`、`ListTemplateSettings`、`ListColumnSettings`、`ListColumnSelector`、`AppErrorBoundary`、`usePermission`、`useFeatureQuery`。
+- **Vite 插件与预设**（`@stellar-enclosure/stellar-enclosure-web-shared/vite-plugin`）：`defineStellarViteConfig()` 与 `egonFaviconPlugin()`，统一 `VITE_BASE_PATH` 安全校验、依赖去重、本地严格端口、Vitest `jsdom` 默认值与 `favicon.png` 注入。
 
 ## 使用
 

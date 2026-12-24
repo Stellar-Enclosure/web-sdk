@@ -1,6 +1,6 @@
 include:
   - project: stellar-enclosure/foundation/ci-templates
-    ref: "3191fc4264dd38a706c9a190239c43192d88644a"
+    ref: "7776867bc8c834f70bb431ee766c9f168995b425"
     file: /templates/common.yml
 
 workflow:
@@ -9,7 +9,7 @@ workflow:
     - when: never
 
 variables:
-  STELLAR_CI_TEMPLATE_REF: "3191fc4264dd38a706c9a190239c43192d88644a"
+  STELLAR_CI_TEMPLATE_REF: "7776867bc8c834f70bb431ee766c9f168995b425"
 
 publish-npm:
   extends: .stellar-node

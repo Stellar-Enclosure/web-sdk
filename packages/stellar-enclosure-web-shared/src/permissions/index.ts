@@ -8,3 +8,4 @@ export { evaluateRequirement, isPermissionRequirement } from './evaluateRequirem
 export * from './permissionSnapshot'
 export * from './fieldCatalog'
 export * from './permissionSnapshotCache'
+export * from './frontendResourceRegistry'
