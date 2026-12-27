@@ -22,15 +22,8 @@ import {
   Routes,
   useLocation,
   useNavigate,
-  useParams,
 } from 'react-router-dom'
-import {
-  createStellarOAuthClient,
-  isEmbeddedInPortal,
-  relayStellarPopupCallback,
-  STELLAR_OIDC_LOGIN_CALLBACK_PATH,
-  STELLAR_OIDC_POPUP_CALLBACK_PATH,
-} from '../auth/tianquanSession'
+import { isEmbeddedInPortal } from '../auth/tianquanSession'
 import {
   TianquanSessionProvider,
   useTianquanSession,
@@ -127,6 +120,7 @@ export interface StellarConsoleConfig {
   readonly i18nNamespace?: string
   readonly localDevFallbackProfile?: TianquanLocalDevFallbackProfile | boolean | null
   readonly strictPermissions?: boolean
+  readonly strictBffAuth?: boolean
   readonly portalLoginUrl?: string
   readonly dashboardSkeleton?: StellarConsoleDashboardSkeletonConfig
   readonly queryClient?: QueryClient
@@ -396,113 +390,6 @@ function useConsoleTranslate(ns: string) {
       return fallback
     },
     [locale, ns, rawT],
-  )
-}
-
-function ConsoleOidcCallbackPage({
-  appCode,
-  defaultPath,
-}: {
-  readonly appCode: string
-  readonly defaultPath: string
-}) {
-  const navigate = useNavigate()
-  const { isEn } = usePlatformLocale()
-  const { refresh } = useTianquanSession()
-  const [error, setError] = useState('')
-
-  useEffect(() => {
-    const client = createStellarOAuthClient(appCode)
-    if (!client) {
-      void navigate(defaultPath, { replace: true })
-      return
-    }
-    client
-      .completeRedirect(window.location.href)
-      .then(async (res) => {
-        client.enableSilentRenewal()
-        await refresh()
-        void navigate(res.returnTo || defaultPath, { replace: true })
-      })
-      .catch((err: unknown) => {
-        setError(
-          err instanceof Error
-            ? err.message
-            : isEn
-              ? 'OIDC callback processing failed'
-              : 'OIDC 回调处理失败',
-        )
-      })
-  }, [appCode, defaultPath, isEn, navigate, refresh])
-
-  if (error) {
-    return (
-      <Result
-        status="error"
-        title={isEn ? 'Sign-In Callback Failed' : '登录回调失败'}
-        subTitle={error}
-        extra={
-          <Button type="primary" onClick={() => void navigate(defaultPath, { replace: true })}>
-            {isEn ? 'Back to Workbench' : '返回工作台'}
-          </Button>
-        }
-      />
-    )
-  }
-
-  return (
-    <div
-      role="status"
-      aria-live="polite"
-      style={{
-        flex: '1 1 0%',
-        width: '100%',
-        height: '100%',
-        minHeight: 320,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: 24,
-        boxSizing: 'border-box',
-      }}
-    >
-      <Spin
-        size="large"
-        description={isEn ? 'Completing sign-in...' : '正在完成身份认证...'}
-      />
-    </div>
-  )
-}
-
-function ConsoleOidcPopupPage() {
-  const { registrationId = '' } = useParams()
-  const { isEn } = usePlatformLocale()
-
-  useEffect(() => {
-    relayStellarPopupCallback(registrationId)
-  }, [registrationId])
-
-  return (
-    <div
-      role="status"
-      aria-live="polite"
-      style={{
-        flex: '1 1 0%',
-        width: '100%',
-        height: '100%',
-        minHeight: 240,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: 24,
-        boxSizing: 'border-box',
-      }}
-    >
-      <Spin
-        size="large"
-        description={isEn ? 'Syncing authentication state...' : '正在同步认证状态...'}
-      />
-    </div>
   )
 }
 
@@ -874,19 +761,6 @@ function ConsoleWorkbenchRouter({
 
     return createMemoryRouter(
       [
-        {
-          path: STELLAR_OIDC_LOGIN_CALLBACK_PATH,
-          element: (
-            <ConsoleOidcCallbackPage
-              appCode={config.appCode}
-              defaultPath={defaultPath}
-            />
-          ),
-        },
-        {
-          path: STELLAR_OIDC_POPUP_CALLBACK_PATH,
-          element: <ConsoleOidcPopupPage />,
-        },
         ...(config.publicRoutes ?? []).map((route) => ({
           path: route.path,
           element: route.element,
@@ -1050,19 +924,6 @@ function ConsoleStandaloneBrowserRouter({
   return (
     <BrowserRouter basename={basename}>
       <Routes>
-        <Route
-          path={STELLAR_OIDC_LOGIN_CALLBACK_PATH}
-          element={
-            <ConsoleOidcCallbackPage
-              appCode={config.appCode}
-              defaultPath={defaultPath}
-            />
-          }
-        />
-        <Route
-          path={STELLAR_OIDC_POPUP_CALLBACK_PATH}
-          element={<ConsoleOidcPopupPage />}
-        />
         {(config.publicRoutes ?? []).map((route) => (
           <Route key={route.path} path={route.path} element={route.element} />
         ))}
@@ -1142,6 +1003,7 @@ function ConsoleThemedContent({ config }: StellarConsoleAppProps) {
           appCode={config.appCode}
           localDevFallbackProfile={config.localDevFallbackProfile}
           strictPermissions={config.strictPermissions}
+          strictBffAuth={config.strictBffAuth}
           portalLoginUrl={config.portalLoginUrl}
         >
           {resolvedWorkbenchHost ? (

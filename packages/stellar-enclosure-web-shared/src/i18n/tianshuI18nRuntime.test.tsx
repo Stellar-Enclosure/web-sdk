@@ -92,16 +92,12 @@ describe('useTianshuPageI18n & upgraded Tianshu I18n Runtime', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
-  it('authenticates Tianshu runtime i18n requests via Portal host bridge readTianquanAccessToken()', async () => {
-    ;(window as unknown as Record<string, unknown>).__STELLAR_TIANQUAN_AUTH__ = {
-      getAccessToken: () => 'portal-bridge-jwt',
-      ensureFreshAccessToken: async () => 'portal-bridge-jwt',
-      getTenantCode: () => 'control',
-    }
-
-    let capturedAuthHeader: string | null = null
+  it('sends Tianshu runtime i18n requests with same-origin credentials, X-CSRF: 1, and zero Authorization header', async () => {
+    let capturedHeaders: Headers | undefined
+    let capturedCredentials: RequestCredentials | undefined
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
-      capturedAuthHeader = new Headers(init?.headers).get('Authorization')
+      capturedCredentials = init?.credentials
+      capturedHeaders = new Headers(init?.headers)
       return new Response(
         JSON.stringify({
           success: true,
@@ -123,7 +119,9 @@ describe('useTianshuPageI18n & upgraded Tianshu I18n Runtime', () => {
     await waitFor(() => {
       expect(result.current.t('title')).toBe('帛度远端标题')
     })
-    expect(capturedAuthHeader).toBe('Bearer portal-bridge-jwt')
+    expect(capturedCredentials).toBe('same-origin')
+    expect(capturedHeaders?.get('X-CSRF')).toBe('1')
+    expect(capturedHeaders?.has('Authorization')).toBe(false)
   })
 
   it('syncs bidirectionally with window.$wujie.props.tianshuLocaleHost and integrates createStellarAppI18n with useT()', async () => {

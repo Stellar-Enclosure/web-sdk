@@ -1,13 +1,13 @@
 # web-sdk
 
-Shared React UI, browser authentication, runtime i18n, typed API client, micro-frontend app shell, and authorization SDKs for the Stellar Enclosure portal (`portal`) and all 10 business consoles (`tianquan-web`, `tianshu-web`, `yuheng-web`, `yaoguang-web`, `tianji-web`, `tianxuan-web`, `chuanshe-web`, `zongren-web`, `bodu-web`, `liesi-web`). Current internal release versions: **`0.1.25`** (`web-shared`) and **`0.1.19`** (`tianquan-jianshen-react-sdk`).
+Shared React UI, Zero-Token BFF browser session integration, runtime i18n, typed API client, micro-frontend app shell, and authorization SDKs for the Stellar Enclosure portal (`portal`) and all business consoles (`tianquan-web`, `tianshu-web`, `yuheng-web`, `yaoguang-web`, `tianji-web`, `tianxuan-web`). Current internal release versions: **`0.2.0`** (`web-shared`) and **`0.2.0`** (`tianquan-jianshen-react-sdk`).
 
 ## Packages and capabilities
 
 | Public package | Version | Function | Source and usage |
 |---|---|---|---|
-| `@stellar-enclosure/stellar-enclosure-web-shared` | `0.1.25` | Theme tokens, `EnterpriseLayout`, `WorkspaceList` / `WorkspaceTable`, unified Tianquan session & Portal auth bridge (`TianquanSessionProvider`, `useTianquanSession`), upgraded Tianshu runtime i18n (`createStellarAppI18n`, `usePlatformLocale`, `useTianshuPageI18n`), unified HTTP envelope client (`createStellarApiClient`, `StellarApiError`), micro-frontend app shell (`mountStellarConsole`, `StellarConsoleApp`), static permission declarations + `FrontendResourceRegistry` (`/permissions`), and Vite preset (`defineStellarViteConfig`, `egonFaviconPlugin` at `/vite-plugin`). | [Package README](packages/stellar-enclosure-web-shared/README.md), [public exports](packages/stellar-enclosure-web-shared/src/index.ts) |
-| `@stellar-enclosure/stellar-enclosure-tianquan-jianshen-react-sdk` | `0.1.19` | Typed RBAC3 client/provider/state machine; role candidates and activation; permission, action and field guards; frontend resource/component registries and default-route selection. | [Package README](packages/stellar-enclosure-tianquan-jianshen-react-sdk/README.md), [public exports](packages/stellar-enclosure-tianquan-jianshen-react-sdk/src/index.ts) |
+| `@stellar-enclosure/stellar-enclosure-web-shared` | `0.2.0` | Theme tokens, `EnterpriseLayout`, `WorkspaceList` / `WorkspaceTable`, Zero-Token BFF same-origin Tianquan session & Portal auth bridge (`TianquanSessionProvider`, `useTianquanSession`, `inspectTianquanSessionProfile`, `redirectToBffLogin`), upgraded Tianshu runtime i18n (`createStellarAppI18n`, `usePlatformLocale`, `useTianshuPageI18n`), unified HTTP envelope client (`createStellarApiClient`, `StellarApiError`, `createHttpClient`), micro-frontend app shell (`mountStellarConsole`, `StellarConsoleApp`), static permission declarations + `FrontendResourceRegistry` (`/permissions`), and Vite preset (`defineStellarViteConfig`, `egonFaviconPlugin` at `/vite-plugin`). | [Package README](packages/stellar-enclosure-web-shared/README.md), [public exports](packages/stellar-enclosure-web-shared/src/index.ts) |
+| `@stellar-enclosure/stellar-enclosure-tianquan-jianshen-react-sdk` | `0.2.0` | Typed RBAC3 client/provider/state machine; role candidates and activation; permission, action and field guards; frontend resource/component registries and default-route selection. | [Package README](packages/stellar-enclosure-tianquan-jianshen-react-sdk/README.md), [public exports](packages/stellar-enclosure-tianquan-jianshen-react-sdk/src/index.ts) |
 
 The shared package is consumed by `portal`, `tianshu-web`, `yuheng-web`, `yaoguang-web`, `tianquan-jianshen-web` and `tianquan-shoubing-web`; the Jianshen console also consumes the RBAC3 SDK. Shared UI renders navigation supplied by the application; Jianshen-specific authorization belongs to the RBAC3 SDK. Browser guards support UI behavior while server-side authorization remains authoritative.
 
@@ -85,7 +85,7 @@ npm publish dist/npm-release/stellar-enclosure-stellar-enclosure-tianquan-jiansh
 
 ## Compatibility and publication
 
-Apps use the configured tenant issuer for PUBLIC OAuth login and attach the corresponding short-lived Bearer to each resource request. Adopt the documented client and Provider contracts with both SDK versions pinned at `0.1.0`. Release, application rollout, and live acceptance each use separate gates.
+Apps authenticate exclusively via the same-origin BFF (`/bff/auth/login`, `/bff/auth/me`, `/bff/auth/logout`) using `credentials: 'same-origin'` and `X-CSRF: 1` with zero tokens in browser JS, storage, or headers. Adopt the documented client and Provider contracts with both SDK versions pinned at `0.2.0`. Release, application rollout, and live acceptance each use separate gates.
 
 Git pushes run validation only. Central and npm publication are separate user actions. CI defaults to initial source bootstrap; after publication set `STELLAR_USE_SOURCE_BOOTSTRAP=false` to consume published artifacts directly. Private organizations may supply the Actions secret `STELLAR_ENCLOSURE_READ_TOKEN` with repository read access.
 

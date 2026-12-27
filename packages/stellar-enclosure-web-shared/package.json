@@ -1,6 +1,6 @@
 {
   "name": "@stellar-enclosure/stellar-enclosure-web-shared",
-  "version": "0.1.25",
+  "version": "0.2.0",
   "type": "module",
   "files": [
     "dist",

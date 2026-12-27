@@ -1,49 +1,72 @@
-import {
-  createPublicOAuthClient,
-  relayPublicOAuthPopupCode,
-  type PublicOAuthClient,
-  type PublicOAuthIdentity,
-  type PublicOAuthRegistration,
-} from './gatewayAuthClient'
+export const STELLAR_CSRF_HEADER = 'X-CSRF'
+export const STELLAR_CSRF_HEADER_VALUE = '1'
+export const BFF_AUTH_LOGIN_PATH = '/bff/auth/login'
+export const BFF_AUTH_ME_PATH = '/bff/auth/me'
+export const BFF_AUTH_LOGOUT_PATH = '/bff/auth/logout'
 
-export const TIANQUAN_TOKEN_KEY = 'stellar.tianquan.access_token'
-export const TIANQUAN_SESSION_HINT_KEY = 'stellar.tianquan.session_active'
-export const TIANQUAN_ACTIVE_TENANT_KEY = 'stellar.tianquan.active_tenant'
+export const TIANQUAN_SESSION_ISSUER = 'https://control.stellar.k8s.internal.egon.top/tianquan'
 export const TIANQUAN_AUTH_BROADCAST_CHANNEL = 'stellar.tianquan.auth'
-export const TIANQUAN_REFRESH_LOCK_NAME = 'stellar.tianquan.refresh'
-export const TIANQUAN_SESSION_ISSUER = 'https://tianquan.stellar.internal/session'
 
-export const STELLAR_OIDC_LOGIN_CALLBACK_PATH = '/auth/oidc/callback/:registrationId'
-export const STELLAR_OIDC_POPUP_CALLBACK_PATH = '/auth/oidc/popup/:registrationId'
+export interface StellarSessionIdentity {
+  readonly issuer: string
+  readonly subject: string
+  readonly tenantId: string
+  readonly tenantCode?: string
+  readonly clientId?: string
+  readonly resource?: string
+  readonly accessExpiresAt: number
+  readonly username?: string
+  readonly displayName?: string
+}
 
-const TIANQUAN_API_PREFIX = '/tianquan/api/v1/tianquan'
-const CSRF_HEADER = 'X-Tianquan-Requested-By'
-const CSRF_HEADER_VALUE = 'stellar-web'
-const REFRESH_LEAD_MS = 60_000
-const MIN_REFRESH_TIMER_DELAY_MS = 15_000
-const MIN_FRESH_WINDOW_MS = 30_000
+export type PublicOAuthIdentity = StellarSessionIdentity
+
+export type StellarAuthErrorCode =
+  | 'AUTHORIZATION_REQUIRED'
+  | 'FORBIDDEN'
+  | 'SESSION_EXPIRED'
+  | string
+
+export type PublicOAuthErrorCode = StellarAuthErrorCode
+
+export class StellarAuthError extends Error {
+  constructor(
+    readonly code: StellarAuthErrorCode,
+    message?: string,
+  ) {
+    super(message ?? code)
+    this.name = 'StellarAuthError'
+  }
+}
+
+export { StellarAuthError as PublicOAuthError }
+
+export interface TianquanSessionProfile {
+  readonly tenantId: string
+  readonly tenantCode: string
+  readonly superAdmin: boolean
+  readonly userId?: string
+  readonly staffId?: string
+  readonly username: string
+  readonly displayName: string
+  readonly avatarUrl?: string
+  readonly subscribedApps: readonly string[]
+  readonly subscribedAppCatalog?: readonly unknown[]
+  readonly roleCodes: readonly string[]
+  readonly roleNames: readonly string[]
+  readonly pageCodes: readonly string[]
+  readonly actionCodes: readonly string[]
+  readonly permissions: readonly string[]
+  readonly sessionExpiresAt?: string
+}
 
 export interface StellarTianquanAuthBridge {
-  readonly getAccessToken: () => string | null
-  readonly ensureFreshAccessToken: (signal?: AbortSignal) => Promise<string | null>
   readonly getTenantCode: () => string
-}
-
-export interface StellarOAuthRegistration extends PublicOAuthRegistration {
-  readonly embeddedPopupRedirectUri?: string
-}
-
-export interface StellarRuntimeOAuthConfig {
-  readonly webOrigin?: string
-  readonly embeddedOrigin?: string
-  readonly resource?: string
-  readonly apiBaseUrl?: string
-  readonly activeResource: string
-  readonly registrations: readonly StellarOAuthRegistration[]
+  readonly getSessionProfile?: () => TianquanSessionProfile | null
+  readonly redirectToLogin?: (returnTo?: string) => void
 }
 
 export interface StellarWindowRuntimeConfig {
-  readonly oauthConfig?: unknown
   readonly apiBaseUrl?: string
   readonly permissionEnvironment?: string
   readonly permissionNamespace?: string
@@ -63,77 +86,83 @@ interface HostAwareWindow extends Window {
   }
 }
 
-export interface TianquanSessionProfile {
-  readonly tenantId: string
-  readonly tenantCode: string
-  readonly superAdmin: boolean
-  readonly userId?: string
-  readonly staffId?: string
-  readonly username: string
-  readonly displayName: string
-  readonly subscribedApps: readonly string[]
-  readonly roleCodes: readonly string[]
-  readonly roleNames: readonly string[]
-  readonly pageCodes: readonly string[]
-  readonly actionCodes: readonly string[]
-  readonly permissions: readonly string[]
-}
-
-export interface EnsureTianquanAccessTokenOptions {
-  readonly forceRefresh?: boolean
-  readonly rejectedToken?: string | null
-}
-
 export interface LoadTianquanSessionProfileOptions {
   readonly appCode?: string
   readonly signal?: AbortSignal
+  readonly forceNetwork?: boolean
+  readonly fetch?: typeof globalThis.fetch
 }
 
 export interface TianquanProfileInspectionResult {
   readonly status: 'ok' | 'unauthenticated' | 'forbidden'
   readonly profile: TianquanSessionProfile | null
+  readonly httpStatus?: number
 }
 
 export interface LogoutTianquanSessionOptions {
-  readonly oauthClient?: PublicOAuthClient | null
   readonly redirectToPortal?: boolean
+  readonly redirectToLogin?: boolean
   readonly portalLoginUrl?: string
+  readonly navigate?: (url: string) => void
+  readonly fetch?: typeof globalThis.fetch
 }
 
 export interface BuildStellarAuthHeadersOptions {
-  readonly oauthClient?: PublicOAuthClient | null
   readonly appCode?: string
   readonly signal?: AbortSignal
 }
 
-type AuthBroadcastMessage =
-  | {
-      readonly type: 'TOKEN_REFRESHED'
-      readonly accessToken: string
-      readonly expiresAtMs: number | null
-      readonly tenantCode?: string
-    }
-  | {
-      readonly type: 'LOGGED_OUT'
-    }
+export type TianquanAuthBroadcastEvent =
+  | { readonly type: 'LOGGED_OUT' }
+  | { readonly type: 'SESSION_UPDATED' }
 
-let standaloneAccessToken: string | null = null
-let standaloneExpiresAtMs: number | null = null
-let standaloneTenantCode: string | null = null
-let standaloneRefreshInFlight: Promise<string | null> | null = null
-let standaloneRefreshTimer: ReturnType<typeof setTimeout> | undefined
 let broadcastChannel: BroadcastChannel | null = null
+const sessionListeners = new Set<(event: TianquanAuthBroadcastEvent) => void>()
 
-const cachedOAuthClients = new Map<string, PublicOAuthClient | null>()
-const sessionListeners = new Set<() => void>()
+function isAuthBroadcastEvent(value: unknown): value is TianquanAuthBroadcastEvent {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const record = value as Record<string, unknown>
+  return (
+    Object.keys(record).length === 1 &&
+    (record.type === 'LOGGED_OUT' || record.type === 'SESSION_UPDATED')
+  )
+}
 
-function notifySessionListeners(): void {
+function notifySessionListeners(event: TianquanAuthBroadcastEvent): void {
   for (const listener of sessionListeners) {
-    listener()
+    listener(event)
   }
 }
 
-export function subscribeTianquanSessionEvents(listener: () => void): () => void {
+function ensureBroadcastChannel(): BroadcastChannel | null {
+  if (broadcastChannel) return broadcastChannel
+  if (typeof BroadcastChannel === 'undefined') return null
+  try {
+    const channel = new BroadcastChannel(TIANQUAN_AUTH_BROADCAST_CHANNEL)
+    channel.onmessage = (event: MessageEvent<unknown>) => {
+      if (!isAuthBroadcastEvent(event.data)) return
+      notifySessionListeners(event.data)
+    }
+    broadcastChannel = channel
+    return channel
+  } catch {
+    return null
+  }
+}
+
+function postSessionBroadcast(event: TianquanAuthBroadcastEvent): void {
+  const channel = ensureBroadcastChannel()
+  if (!channel) return
+  try {
+    channel.postMessage(event)
+  } catch {
+    // Ignore BroadcastChannel post errors in restricted contexts
+  }
+}
+
+export function subscribeTianquanSessionEvents(
+  listener: (event: TianquanAuthBroadcastEvent) => void,
+): () => void {
   sessionListeners.add(listener)
   ensureBroadcastChannel()
   return () => {
@@ -141,54 +170,16 @@ export function subscribeTianquanSessionEvents(listener: () => void): () => void
   }
 }
 
-function safeGetLocalStorage(key: string): string | null {
-  try {
-    return typeof window !== 'undefined' && typeof window.localStorage?.getItem === 'function'
-      ? window.localStorage.getItem(key)
-      : null
-  } catch {
-    return null
-  }
-}
-
-function safeSetLocalStorage(key: string, value: string): void {
-  try {
-    if (typeof window !== 'undefined' && typeof window.localStorage?.setItem === 'function') {
-      window.localStorage.setItem(key, value)
-    }
-  } catch {
-    // Ignore storage restrictions
-  }
-}
-
-function safeRemoveLocalStorage(key: string): void {
-  try {
-    if (typeof window !== 'undefined' && typeof window.localStorage?.removeItem === 'function') {
-      window.localStorage.removeItem(key)
-    }
-  } catch {
-    // Ignore storage restrictions
-  }
+export function broadcastTianquanSessionUpdated(): void {
+  const event: TianquanAuthBroadcastEvent = { type: 'SESSION_UPDATED' }
+  postSessionBroadcast(event)
+  notifySessionListeners(event)
 }
 
 export function isEmbeddedInPortal(): boolean {
   if (typeof window === 'undefined') return false
   const win = window as HostAwareWindow
   return win.__POWERED_BY_WUJIE__ === true || win.$wujie?.props?.embedded === true
-}
-
-export function parseJwtExpMs(token: string | null | undefined): number | null {
-  if (!token || typeof token !== 'string') return null
-  const parts = token.split('.')
-  if (parts.length !== 3) return null
-  try {
-    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/')
-    const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4)
-    const parsed = JSON.parse(atob(padded)) as { readonly exp?: unknown }
-    return typeof parsed.exp === 'number' && Number.isFinite(parsed.exp) ? parsed.exp * 1000 : null
-  } catch {
-    return null
-  }
 }
 
 export function findTianquanHostBridge(): StellarTianquanAuthBridge | null {
@@ -216,343 +207,88 @@ export function findTianquanHostBridge(): StellarTianquanAuthBridge | null {
   return null
 }
 
-function clearProactiveRefreshTimer(): void {
-  if (standaloneRefreshTimer !== undefined) {
-    clearTimeout(standaloneRefreshTimer)
-    standaloneRefreshTimer = undefined
-  }
-}
-
-function scheduleProactiveRefresh(): void {
-  clearProactiveRefreshTimer()
-  if (!standaloneAccessToken || !standaloneExpiresAtMs) return
-  const delayMs = Math.max(
-    MIN_REFRESH_TIMER_DELAY_MS,
-    standaloneExpiresAtMs - Date.now() - REFRESH_LEAD_MS,
-  )
-  const timer = setTimeout(() => {
-    void ensureTianquanAccessToken()
-  }, delayMs)
-  ;(timer as unknown as { unref?: () => void }).unref?.()
-  standaloneRefreshTimer = timer
-}
-
-function ensureBroadcastChannel(): BroadcastChannel | null {
-  if (broadcastChannel) return broadcastChannel
-  if (typeof BroadcastChannel === 'undefined') return null
-  try {
-    const channel = new BroadcastChannel(TIANQUAN_AUTH_BROADCAST_CHANNEL)
-    channel.onmessage = (event: MessageEvent<unknown>) => {
-      const data = event.data as AuthBroadcastMessage | null | undefined
-      if (!data || typeof data !== 'object') return
-      if (data.type === 'TOKEN_REFRESHED' && typeof data.accessToken === 'string' && data.accessToken.trim()) {
-        standaloneAccessToken = data.accessToken.trim()
-        standaloneExpiresAtMs =
-          typeof data.expiresAtMs === 'number' && Number.isFinite(data.expiresAtMs)
-            ? data.expiresAtMs
-            : parseJwtExpMs(standaloneAccessToken)
-        if (typeof data.tenantCode === 'string' && data.tenantCode.trim()) {
-          standaloneTenantCode = data.tenantCode.trim()
-          safeSetLocalStorage(TIANQUAN_ACTIVE_TENANT_KEY, standaloneTenantCode)
-        }
-        safeRemoveLocalStorage(TIANQUAN_TOKEN_KEY)
-        safeSetLocalStorage(TIANQUAN_SESSION_HINT_KEY, '1')
-        scheduleProactiveRefresh()
-        notifySessionListeners()
-      } else if (data.type === 'LOGGED_OUT') {
-        clearStandaloneTianquanTokenInternal(false)
-        notifySessionListeners()
-      }
-    }
-    broadcastChannel = channel
-    return channel
-  } catch {
-    return null
-  }
-}
-
-function setStandaloneToken(
-  token: string,
-  expiresInSec?: number,
-  tenantCode?: string,
-  broadcastSync = false,
-): void {
-  ensureBroadcastChannel()
-  standaloneAccessToken = token
-  standaloneExpiresAtMs =
-    parseJwtExpMs(token) ??
-    (typeof expiresInSec === 'number' && Number.isFinite(expiresInSec) && expiresInSec > 0
-      ? Date.now() + expiresInSec * 1000
-      : null)
-  const cleanTenant = typeof tenantCode === 'string' ? tenantCode.trim() : ''
-  if (cleanTenant) {
-    standaloneTenantCode = cleanTenant
-    safeSetLocalStorage(TIANQUAN_ACTIVE_TENANT_KEY, cleanTenant)
-  } else if (!standaloneTenantCode) {
-    const savedTenant = safeGetLocalStorage(TIANQUAN_ACTIVE_TENANT_KEY)?.trim()
-    if (savedTenant) standaloneTenantCode = savedTenant
-  }
-  safeRemoveLocalStorage(TIANQUAN_TOKEN_KEY)
-  safeSetLocalStorage(TIANQUAN_SESSION_HINT_KEY, '1')
-  scheduleProactiveRefresh()
-
-  if (broadcastSync) {
-    const channel = ensureBroadcastChannel()
-    if (channel) {
-      try {
-        const msg: AuthBroadcastMessage = {
-          type: 'TOKEN_REFRESHED',
-          accessToken: token,
-          expiresAtMs: standaloneExpiresAtMs,
-          ...(standaloneTenantCode ? { tenantCode: standaloneTenantCode } : {}),
-        }
-        channel.postMessage(msg)
-      } catch {
-        // Ignore BroadcastChannel errors
-      }
-    }
-  }
-}
-
-function clearStandaloneTianquanTokenInternal(broadcastLogout: boolean): void {
-  clearProactiveRefreshTimer()
-  standaloneAccessToken = null
-  standaloneExpiresAtMs = null
-  standaloneTenantCode = null
-  safeRemoveLocalStorage(TIANQUAN_TOKEN_KEY)
-  safeRemoveLocalStorage(TIANQUAN_SESSION_HINT_KEY)
-  safeRemoveLocalStorage(TIANQUAN_ACTIVE_TENANT_KEY)
-  try {
-    if (typeof window !== 'undefined' && window.parent && window.parent !== window) {
-      window.parent.localStorage.removeItem(TIANQUAN_TOKEN_KEY)
-    }
-  } catch {
-    // Ignore cross-origin parent restrictions
-  }
-  if (broadcastLogout) {
-    const channel = ensureBroadcastChannel()
-    if (channel) {
-      try {
-        channel.postMessage({ type: 'LOGGED_OUT' } satisfies AuthBroadcastMessage)
-      } catch {
-        // Ignore BroadcastChannel errors
-      }
-    }
-  }
-}
-
-export function clearStandaloneTianquanToken(): void {
-  clearStandaloneTianquanTokenInternal(false)
-}
-
-export function readTianquanAccessToken(): string | null {
-  const bridge = findTianquanHostBridge()
-  if (bridge) {
-    const hostToken = bridge.getAccessToken()
-    if (hostToken && hostToken.trim()) {
-      return hostToken.trim()
-    }
-  }
-
-  ensureBroadcastChannel()
-
-  const direct = safeGetLocalStorage(TIANQUAN_TOKEN_KEY)
-  if (direct && direct.trim()) {
-    setStandaloneToken(direct.trim(), undefined, undefined, false)
-    return standaloneAccessToken
-  }
-
-  try {
-    if (typeof window !== 'undefined' && window.parent && window.parent !== window) {
-      const parentStored = window.parent.localStorage.getItem(TIANQUAN_TOKEN_KEY)
-      if (parentStored && parentStored.trim()) {
-        window.parent.localStorage.removeItem(TIANQUAN_TOKEN_KEY)
-        setStandaloneToken(parentStored.trim(), undefined, undefined, false)
-        return standaloneAccessToken
-      }
-    }
-  } catch {
-    // Ignore cross-origin parent restrictions
-  }
-
-  if (typeof window !== 'undefined' && typeof window.localStorage?.getItem === 'function') {
-    const hint = safeGetLocalStorage(TIANQUAN_SESSION_HINT_KEY)
-    if (hint !== '1') {
-      clearProactiveRefreshTimer()
-      standaloneAccessToken = null
-      standaloneExpiresAtMs = null
-      return null
-    }
-  }
-
-  return standaloneAccessToken
-}
-
-async function performRefreshHttpRequest(
-  signal: AbortSignal | undefined,
-  rejectedToken: string | null | undefined,
-  forceRefresh: boolean,
-): Promise<string | null> {
+function isSafeRelativeReturnPath(candidate: string | undefined): candidate is string {
+  if (typeof candidate !== 'string' || candidate.length === 0) return false
   if (
-    standaloneAccessToken &&
-    standaloneAccessToken !== rejectedToken &&
-    (!standaloneExpiresAtMs || standaloneExpiresAtMs - Date.now() > MIN_FRESH_WINDOW_MS) &&
-    (!forceRefresh || rejectedToken !== undefined)
+    !candidate.startsWith('/') ||
+    candidate.startsWith('//') ||
+    candidate.startsWith('/\\')
   ) {
-    return standaloneAccessToken
+    return false
   }
-
-  const activeTenant =
-    standaloneTenantCode || safeGetLocalStorage(TIANQUAN_ACTIVE_TENANT_KEY)?.trim() || ''
-  const headers: Record<string, string> = {
-    Accept: 'application/json',
-    [CSRF_HEADER]: CSRF_HEADER_VALUE,
+  for (let i = 0; i < candidate.length; i += 1) {
+    const code = candidate.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f) return false
   }
-  if (activeTenant) {
-    headers['X-Tenant-Code'] = activeTenant
-  }
-
-  const currentBeforeFetch = standaloneAccessToken
-  try {
-    const resp = await globalThis.fetch(`${TIANQUAN_API_PREFIX}/auth/refresh`, {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers,
-      signal,
-    })
-    if (!resp.ok) {
-      if (resp.status === 401 || resp.status === 403) {
-        clearStandaloneTianquanTokenInternal(false)
-      }
-      return null
-    }
-    const json = (await resp.json()) as {
-      readonly success?: boolean
-      readonly data?: {
-        readonly accessToken?: string
-        readonly expiresIn?: number
-        readonly tenantCode?: string
-      }
-    }
-    const nextToken = json?.data?.accessToken?.trim()
-    if (!json?.success || !nextToken) {
-      clearStandaloneTianquanTokenInternal(false)
-      return null
-    }
-    setStandaloneToken(nextToken, json.data?.expiresIn, json.data?.tenantCode, true)
-    return nextToken
-  } catch {
-    if (signal?.aborted || forceRefresh) return null
-    return currentBeforeFetch
-  }
+  return true
 }
 
-export async function ensureTianquanAccessToken(
-  signal?: AbortSignal,
-  options: EnsureTianquanAccessTokenOptions = {},
-): Promise<string | null> {
-  const bridge = findTianquanHostBridge()
-  if (bridge) {
-    const fresh = await bridge.ensureFreshAccessToken(signal)
-    if (fresh && fresh.trim()) {
-      return fresh.trim()
+export function sanitizeBffReturnTo(returnTo?: string): string {
+  const trimmed = typeof returnTo === 'string' ? returnTo.trim() : undefined
+  if (isSafeRelativeReturnPath(trimmed)) {
+    return trimmed
+  }
+  if (typeof window !== 'undefined' && window.location) {
+    const current = `${window.location.pathname ?? ''}${window.location.search ?? ''}${window.location.hash ?? ''}`
+    if (isSafeRelativeReturnPath(current)) {
+      return current
     }
   }
-
-  const current = readTianquanAccessToken()
-  const forceRefresh = options.forceRefresh === true
-  const rejectedToken =
-    options.rejectedToken !== undefined
-      ? options.rejectedToken
-      : forceRefresh
-        ? current
-        : undefined
-
-  if (
-    !forceRefresh &&
-    current &&
-    (!standaloneExpiresAtMs || standaloneExpiresAtMs - Date.now() > MIN_FRESH_WINDOW_MS)
-  ) {
-    return current
-  }
-
-  if (
-    forceRefresh &&
-    current &&
-    rejectedToken !== undefined &&
-    current !== rejectedToken &&
-    (!standaloneExpiresAtMs || standaloneExpiresAtMs - Date.now() > MIN_FRESH_WINDOW_MS)
-  ) {
-    return current
-  }
-
-  if (isEmbeddedInPortal()) {
-    return forceRefresh ? null : current
-  }
-
-  const hasHint = Boolean(current) || safeGetLocalStorage(TIANQUAN_SESSION_HINT_KEY) === '1'
-  if (!hasHint) return null
-
-  if (standaloneRefreshInFlight) {
-    return standaloneRefreshInFlight
-  }
-
-  const run = async (): Promise<string | null> => {
-    if (typeof navigator !== 'undefined' && typeof navigator.locks?.request === 'function') {
-      return navigator.locks.request(TIANQUAN_REFRESH_LOCK_NAME, () =>
-        performRefreshHttpRequest(signal, rejectedToken, forceRefresh),
-      )
-    }
-    return performRefreshHttpRequest(signal, rejectedToken, forceRefresh)
-  }
-
-  const flight = run().finally(() => {
-    if (standaloneRefreshInFlight === flight) {
-      standaloneRefreshInFlight = null
-    }
-  })
-  standaloneRefreshInFlight = flight
-  return flight
+  return '/portal/'
 }
 
-export async function logoutTianquanSession(
-  options: LogoutTianquanSessionOptions = {},
-): Promise<void> {
-  const existingToken = standaloneAccessToken || safeGetLocalStorage(TIANQUAN_TOKEN_KEY)?.trim() || null
-  const hadStandaloneSession =
-    Boolean(existingToken) || safeGetLocalStorage(TIANQUAN_SESSION_HINT_KEY) === '1'
-  const tenant =
-    standaloneTenantCode || safeGetLocalStorage(TIANQUAN_ACTIVE_TENANT_KEY)?.trim() || ''
+export function buildBffLoginUrl(returnTo?: string): string {
+  return `${BFF_AUTH_LOGIN_PATH}?return_to=${encodeURIComponent(sanitizeBffReturnTo(returnTo))}`
+}
 
-  if (hadStandaloneSession && !isEmbeddedInPortal() && typeof globalThis.fetch === 'function') {
-    const headers: Record<string, string> = {
-      Accept: 'application/json',
-      [CSRF_HEADER]: CSRF_HEADER_VALUE,
-    }
-    if (existingToken) {
-      headers.Authorization = `Bearer ${existingToken}`
-    }
-    if (tenant) {
-      headers['X-Tenant-Code'] = tenant
-    }
+function assignTopLevelLocation(url: string, navigate?: (url: string) => void): void {
+  if (navigate) {
+    navigate(url)
+    return
+  }
+  if (typeof window === 'undefined') return
+  const win = window as HostAwareWindow
+  const candidates: Array<Window | undefined> = [
+    win.__WUJIE_RAW_WINDOW__?.parent,
+    win.top ?? undefined,
+    win,
+  ]
+  for (const target of candidates) {
+    if (!target) continue
     try {
-      await globalThis.fetch(`${TIANQUAN_API_PREFIX}/auth/logout`, {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers,
-      })
+      if (typeof target.location?.assign === 'function') {
+        target.location.assign(url)
+        return
+      }
     } catch {
-      // Ignore network errors during logout
+      // Fall back when cross-origin frame restrictions block parent/top location
     }
   }
+}
 
-  clearStandaloneTianquanTokenInternal(true)
-  options.oauthClient?.logout({ sso: false })
-  notifySessionListeners()
-
-  if (options.redirectToPortal && !isEmbeddedInPortal() && typeof window !== 'undefined') {
-    window.location.assign(options.portalLoginUrl ?? '/portal/')
+export function redirectToBffLogin(
+  returnTo?: string,
+  navigate?: (url: string) => void,
+): void {
+  const bridge = findTianquanHostBridge()
+  if (bridge?.redirectToLogin) {
+    bridge.redirectToLogin(returnTo)
+    return
   }
+  assignTopLevelLocation(buildBffLoginUrl(returnTo), navigate)
+}
+
+export function getStellarCsrfHeaders(): Record<string, string> {
+  return {
+    [STELLAR_CSRF_HEADER]: STELLAR_CSRF_HEADER_VALUE,
+  }
+}
+
+export async function buildStellarAuthHeaders(
+  _options?: BuildStellarAuthHeadersOptions,
+): Promise<Record<string, string>> {
+  void _options
+  return getStellarCsrfHeaders()
 }
 
 function cleanStringArray(raw: unknown): readonly string[] {
@@ -571,151 +307,186 @@ function cleanStringArray(raw: unknown): readonly string[] {
   return out
 }
 
-interface RawMePermissionsResponse {
+interface RawBffMePayload {
+  readonly tenantId?: number | string
+  readonly tenantCode?: string
+  readonly superAdmin?: boolean
+  readonly userId?: number | string
+  readonly staffId?: number | string
+  readonly username?: string
+  readonly displayName?: string
+  readonly realName?: string
+  readonly avatarUrl?: string
+  readonly subscribedApps?: readonly unknown[]
+  readonly subscribedAppCatalog?: readonly unknown[]
+  readonly roleCodes?: readonly unknown[]
+  readonly roleNames?: readonly unknown[]
+  readonly pageCodes?: readonly unknown[]
+  readonly actionCodes?: readonly unknown[]
+  readonly actions?: readonly unknown[]
+  readonly permissions?: readonly unknown[]
+  readonly sessionExpiresAt?: string
+}
+
+interface RawBffMeResponse {
   readonly success?: boolean
-  readonly data?: {
-    readonly tenantId?: number | string
-    readonly tenantCode?: string
-    readonly superAdmin?: boolean
-    readonly userId?: number | string
-    readonly staffId?: number | string
-    readonly username?: string
-    readonly displayName?: string
-    readonly realName?: string
-    readonly subscribedApps?: readonly unknown[]
-    readonly roleCodes?: readonly unknown[]
-    readonly roleNames?: readonly unknown[]
-    readonly pageCodes?: readonly unknown[]
-    readonly actionCodes?: readonly unknown[]
-    readonly actions?: readonly unknown[]
-    readonly permissions?: readonly unknown[]
-  }
+  readonly data?: RawBffMePayload
 }
 
-async function fetchMePermissionsWithToken(
-  token: string,
-  signal?: AbortSignal,
-): Promise<Response> {
-  const activeTenant =
-    findTianquanHostBridge()?.getTenantCode?.()?.trim() ||
-    standaloneTenantCode ||
-    safeGetLocalStorage(TIANQUAN_ACTIVE_TENANT_KEY)?.trim() ||
-    ''
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${token}`,
-    Accept: 'application/json',
-  }
-  if (activeTenant) {
-    headers['X-Tenant-Code'] = activeTenant
-  }
-  return globalThis.fetch(`${TIANQUAN_API_PREFIX}/me/permissions`, {
-    method: 'GET',
-    headers,
-    credentials: 'same-origin',
-    signal,
-  })
-}
-
-export async function inspectTianquanSessionProfile(
-  options: LoadTianquanSessionProfileOptions = {},
-): Promise<TianquanProfileInspectionResult> {
-  let token = await ensureTianquanAccessToken(options.signal)
-  if (!token) {
-    return { status: 'unauthenticated', profile: null }
-  }
-
-  let resp = await fetchMePermissionsWithToken(token, options.signal)
-  if (resp.status === 401) {
-    const refreshed = await ensureTianquanAccessToken(options.signal, {
-      forceRefresh: true,
-      rejectedToken: token,
-    })
-    if (refreshed && refreshed !== token) {
-      token = refreshed
-      resp = await fetchMePermissionsWithToken(token, options.signal)
-    } else if (!findTianquanHostBridge()) {
-      clearStandaloneTianquanTokenInternal(false)
-      return { status: 'unauthenticated', profile: null }
-    }
-  }
-
-  if (!resp.ok) {
-    if (resp.status === 403) {
-      return { status: 'forbidden', profile: null }
-    }
-    return { status: 'unauthenticated', profile: null }
-  }
-
-  let json: RawMePermissionsResponse | undefined
-  try {
-    json = (await resp.json()) as RawMePermissionsResponse
-  } catch {
-    return { status: 'unauthenticated', profile: null }
-  }
-
-  const me = json?.data
+function sanitizeSessionProfile(raw: RawBffMePayload): TianquanSessionProfile | null {
   if (
-    !json?.success ||
-    !me ||
-    me.tenantId === undefined ||
-    me.tenantId === null ||
-    String(me.tenantId).trim() === ''
+    raw.tenantId === undefined ||
+    raw.tenantId === null ||
+    String(raw.tenantId).trim() === ''
   ) {
-    return { status: 'unauthenticated', profile: null }
+    return null
   }
 
-  const tenantId = String(me.tenantId).trim()
+  const tenantId = String(raw.tenantId).trim()
   const hostTenant = findTianquanHostBridge()?.getTenantCode?.()?.trim() ?? ''
   const tenantCode =
-    (typeof me.tenantCode === 'string' && me.tenantCode.trim()) ||
+    (typeof raw.tenantCode === 'string' && raw.tenantCode.trim()) ||
     hostTenant ||
     (tenantId === '1' ? 'control' : '')
-  if (tenantCode && !findTianquanHostBridge()) {
-    standaloneTenantCode = tenantCode
-    safeSetLocalStorage(TIANQUAN_ACTIVE_TENANT_KEY, tenantCode)
-  }
-
-  const superAdmin = Boolean(me.superAdmin)
+  const superAdmin = Boolean(raw.superAdmin)
   const username =
-    typeof me.username === 'string' && me.username.trim() ? me.username.trim() : 'admin'
+    typeof raw.username === 'string' && raw.username.trim() ? raw.username.trim() : 'admin'
   const displayName =
-    (typeof me.displayName === 'string' && me.displayName.trim()) ||
-    (typeof me.realName === 'string' && me.realName.trim()) ||
+    (typeof raw.displayName === 'string' && raw.displayName.trim()) ||
+    (typeof raw.realName === 'string' && raw.realName.trim()) ||
     username
-  const subscribedApps = cleanStringArray(me.subscribedApps)
-  const roleCodes = cleanStringArray(me.roleCodes)
-  const roleNames = cleanStringArray(me.roleNames)
-  const pageCodes = cleanStringArray(me.pageCodes)
-  const actionCodes = cleanStringArray(me.actionCodes ?? me.actions)
-  const explicitPermissions = cleanStringArray(me.permissions)
+  const avatarUrl =
+    typeof raw.avatarUrl === 'string' && raw.avatarUrl.trim()
+      ? raw.avatarUrl.trim()
+      : undefined
+  const subscribedApps = cleanStringArray(raw.subscribedApps)
+  const subscribedAppCatalog = Array.isArray(raw.subscribedAppCatalog)
+    ? [...raw.subscribedAppCatalog]
+    : undefined
+  const roleCodes = cleanStringArray(raw.roleCodes)
+  const roleNames = cleanStringArray(raw.roleNames)
+  const pageCodes = cleanStringArray(raw.pageCodes)
+  const actionCodes = cleanStringArray(raw.actionCodes ?? raw.actions)
+  const explicitPermissions = cleanStringArray(raw.permissions)
   const permissions = cleanStringArray([
     ...explicitPermissions,
     ...actionCodes,
-    ...cleanStringArray(me.actions),
+    ...cleanStringArray(raw.actions),
   ])
+  const sessionExpiresAt =
+    typeof raw.sessionExpiresAt === 'string' && raw.sessionExpiresAt.trim()
+      ? raw.sessionExpiresAt.trim()
+      : undefined
 
-  const profile: TianquanSessionProfile = {
+  return {
     tenantId,
     tenantCode,
     superAdmin,
-    ...(me.userId !== undefined && me.userId !== null ? { userId: String(me.userId) } : {}),
-    ...(me.staffId !== undefined && me.staffId !== null ? { staffId: String(me.staffId) } : {}),
+    ...(raw.userId !== undefined && raw.userId !== null && String(raw.userId).trim() !== ''
+      ? { userId: String(raw.userId).trim() }
+      : {}),
+    ...(raw.staffId !== undefined && raw.staffId !== null && String(raw.staffId).trim() !== ''
+      ? { staffId: String(raw.staffId).trim() }
+      : {}),
     username,
     displayName,
+    ...(avatarUrl ? { avatarUrl } : {}),
     subscribedApps,
+    ...(subscribedAppCatalog !== undefined ? { subscribedAppCatalog } : {}),
     roleCodes,
     roleNames,
     pageCodes,
     actionCodes,
     permissions,
+    ...(sessionExpiresAt ? { sessionExpiresAt } : {}),
+  }
+}
+
+function evaluateProfileForApp(
+  profile: TianquanSessionProfile,
+  appCode?: string,
+  httpStatus?: number,
+): TianquanProfileInspectionResult {
+  const cleanAppCode = appCode?.trim()
+  const isAllowed =
+    profile.superAdmin || !cleanAppCode || profile.subscribedApps.includes(cleanAppCode)
+  return {
+    status: isAllowed ? 'ok' : 'forbidden',
+    profile,
+    ...(httpStatus !== undefined ? { httpStatus } : {}),
+  }
+}
+
+export async function inspectTianquanSessionProfile(
+  options: LoadTianquanSessionProfileOptions = {},
+): Promise<TianquanProfileInspectionResult> {
+  if (!options.forceNetwork) {
+    const bridgeProfile = findTianquanHostBridge()?.getSessionProfile?.()
+    if (bridgeProfile) {
+      const sanitized = sanitizeSessionProfile(bridgeProfile)
+      if (sanitized) {
+        return evaluateProfileForApp(sanitized, options.appCode)
+      }
+    }
   }
 
-  const appCode = options.appCode?.trim()
-  if (appCode && !superAdmin && subscribedApps.length > 0 && !subscribedApps.includes(appCode)) {
-    return { status: 'forbidden', profile }
+  const fetcher: typeof globalThis.fetch | undefined =
+    options.fetch ??
+    (typeof globalThis.fetch === 'function'
+      ? (...args) => globalThis.fetch(...args)
+      : undefined)
+
+  if (!fetcher) {
+    return { status: 'unauthenticated', profile: null }
   }
 
-  return { status: 'ok', profile }
+  let resp: Response
+  try {
+    resp = await fetcher(BFF_AUTH_ME_PATH, {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: {
+        Accept: 'application/json',
+        ...getStellarCsrfHeaders(),
+      },
+      signal: options.signal,
+    })
+  } catch (err) {
+    if (options.signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+      throw err
+    }
+    return { status: 'unauthenticated', profile: null }
+  }
+
+  if (resp.status === 401) {
+    return { status: 'unauthenticated', profile: null, httpStatus: 401 }
+  }
+
+  if (resp.status === 403) {
+    return { status: 'forbidden', profile: null, httpStatus: 403 }
+  }
+
+  if (!resp.ok) {
+    return { status: 'unauthenticated', profile: null, httpStatus: resp.status }
+  }
+
+  let json: RawBffMeResponse | undefined
+  try {
+    json = (await resp.json()) as RawBffMeResponse
+  } catch {
+    return { status: 'unauthenticated', profile: null, httpStatus: resp.status }
+  }
+
+  if (!json?.success || !json.data) {
+    return { status: 'unauthenticated', profile: null, httpStatus: resp.status }
+  }
+
+  const profile = sanitizeSessionProfile(json.data)
+  if (!profile) {
+    return { status: 'unauthenticated', profile: null, httpStatus: resp.status }
+  }
+
+  return evaluateProfileForApp(profile, options.appCode, resp.status)
 }
 
 export async function loadTianquanSessionProfile(
@@ -725,23 +496,43 @@ export async function loadTianquanSessionProfile(
   return result.status === 'ok' ? result.profile : null
 }
 
-export function readRuntimeOAuthConfig<T = StellarRuntimeOAuthConfig>(): T | undefined {
-  if (typeof window === 'undefined') return undefined
-  const configured = (window as HostAwareWindow).__STELLAR_CONFIG__?.oauthConfig
-  if (!configured) return undefined
-  if (typeof configured === 'string') {
-    const trimmed = configured.trim()
-    if (!trimmed) return undefined
-    return JSON.parse(trimmed) as T
+export async function logoutTianquanSession(
+  options: LogoutTianquanSessionOptions = {},
+): Promise<void> {
+  const fetcher: typeof globalThis.fetch | undefined =
+    options.fetch ??
+    (typeof globalThis.fetch === 'function'
+      ? (...args) => globalThis.fetch(...args)
+      : undefined)
+
+  if (fetcher) {
+    try {
+      await fetcher(BFF_AUTH_LOGOUT_PATH, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          Accept: 'application/json',
+          ...getStellarCsrfHeaders(),
+        },
+      })
+    } catch {
+      // Ignore network errors during logout so session broadcast and navigation complete
+    }
   }
-  return configured as T
+
+  const event: TianquanAuthBroadcastEvent = { type: 'LOGGED_OUT' }
+  postSessionBroadcast(event)
+  notifySessionListeners(event)
+
+  if (options.redirectToPortal || options.redirectToLogin) {
+    assignTopLevelLocation(
+      options.portalLoginUrl ?? buildBffLoginUrl('/'),
+      options.navigate,
+    )
+  }
 }
 
 export function readRuntimeApiPrefix(defaultBasePath?: string): string {
-  const oauth = readRuntimeOAuthConfig()
-  if (oauth && typeof oauth.apiBaseUrl === 'string' && oauth.apiBaseUrl.trim()) {
-    return oauth.apiBaseUrl.trim().replace(/\/+$/, '')
-  }
   if (typeof window !== 'undefined') {
     const explicit = (window as HostAwareWindow).__STELLAR_CONFIG__?.apiBaseUrl
     if (typeof explicit === 'string' && explicit.trim()) {
@@ -757,119 +548,7 @@ export function readRuntimeApiPrefix(defaultBasePath?: string): string {
   return `/${stripped}`
 }
 
-export function createStellarOAuthClient(appCode: string): PublicOAuthClient | null {
-  const key = appCode.trim()
-  if (cachedOAuthClients.has(key)) {
-    return cachedOAuthClients.get(key) ?? null
-  }
-  const config = readRuntimeOAuthConfig()
-  if (!config || !Array.isArray(config.registrations) || config.registrations.length === 0) {
-    cachedOAuthClients.set(key, null)
-    return null
-  }
-
-  const usePortalSession = Boolean(
-    config.embeddedOrigin &&
-      isEmbeddedInPortal() &&
-      typeof window !== 'undefined' &&
-      window.origin === config.embeddedOrigin,
-  )
-
-  const registrations: PublicOAuthRegistration[] = config.registrations.map((reg) => {
-    const { embeddedPopupRedirectUri, ...baseReg } = reg
-    if (usePortalSession && embeddedPopupRedirectUri && config.embeddedOrigin) {
-      return {
-        ...baseReg,
-        redirectUri: `${config.embeddedOrigin}/auth/oidc/child-callback/${encodeURIComponent(key)}/${encodeURIComponent(reg.id)}`,
-        popupRedirectUri: embeddedPopupRedirectUri,
-      }
-    }
-    return baseReg
-  })
-
-  try {
-    const client = createPublicOAuthClient({
-      activeResource: config.activeResource,
-      registrations,
-      fetch: (...args) => globalThis.fetch(...args),
-      replaceLocation: (url) => window.history.replaceState(window.history.state, '', url),
-    })
-    cachedOAuthClients.set(key, client)
-    return client
-  } catch {
-    cachedOAuthClients.set(key, null)
-    return null
-  }
-}
-
-export async function restoreStellarOAuthSession(
-  client: PublicOAuthClient | null,
-  signal?: AbortSignal,
-): Promise<PublicOAuthIdentity | null> {
-  if (!client) return null
-  const existing = client.identity()
-  if (existing) return existing
-  try {
-    return await client.authorizeSilently(undefined, signal)
-  } catch {
-    return null
-  }
-}
-
-export function relayStellarPopupCallback(registrationId: string): void {
-  const config = readRuntimeOAuthConfig()
-  const reg = config?.registrations?.find((item) => item.id === registrationId)
-  const usePortalPopup = Boolean(
-    config?.embeddedOrigin &&
-      isEmbeddedInPortal() &&
-      typeof window !== 'undefined' &&
-      window.origin === config.embeddedOrigin &&
-      reg?.embeddedPopupRedirectUri,
-  )
-  const redirectUri =
-    (usePortalPopup ? reg?.embeddedPopupRedirectUri : reg?.popupRedirectUri) ??
-    `${window.location.origin}${window.location.pathname}`
-  relayPublicOAuthPopupCode(redirectUri, window)
-}
-
-export async function buildStellarAuthHeaders(
-  options: BuildStellarAuthHeadersOptions = {},
-): Promise<Record<string, string>> {
-  const tianquanToken = await ensureTianquanAccessToken(options.signal)
-  if (tianquanToken) {
-    return { Authorization: `Bearer ${tianquanToken}` }
-  }
-  const client =
-    options.oauthClient !== undefined
-      ? options.oauthClient
-      : options.appCode
-        ? createStellarOAuthClient(options.appCode)
-        : null
-  if (!client) return {}
-  try {
-    const authority = client.authority()
-    if (authority.beforeRequest) {
-      await authority.beforeRequest(options.signal ?? new AbortController().signal)
-    }
-    if (client.identity()) {
-      const authHeader = authority.authorizationHeader()
-      if (authHeader) {
-        return { Authorization: authHeader }
-      }
-    }
-  } catch {
-    // Graceful fallback when running in local/dev environment without mandatory OAuth bearer
-  }
-  return {}
-}
-
 export function resetTianquanSessionForTest(): void {
-  clearProactiveRefreshTimer()
-  standaloneAccessToken = null
-  standaloneExpiresAtMs = null
-  standaloneTenantCode = null
-  standaloneRefreshInFlight = null
-  cachedOAuthClients.clear()
   if (broadcastChannel) {
     try {
       broadcastChannel.close()

@@ -7,8 +7,8 @@ Tianquan-Jianshen）以及 `stellar-enclosure-platform-admin-portal` 微前端�
 
 - **Layout**：`EnterpriseLayout` / `EnterpriseHeader` / `EnterpriseFooter` 及完整 TypeScript 类型。平台通过 config 传入平台名、Logo、导航菜单、用户信息与全局操作区，Header 自动按当前路由高亮（最长前缀匹配），窄屏自动切换抽屉导航，Layout 保证最小高度与贴底 Footer。
 - **Theme**：`AdminThemeProvider`、`designTokens`、`injectTokens`。
-- **Auth & Tianquan Session**：`TianquanSessionProvider`、`useTianquanSession`、`loadTianquanSessionProfile`、`ensureTianquanAccessToken`、`readTianquanAccessToken`（支持 Portal 宿主 `__STELLAR_TIANQUAN_AUTH__` 桥接、内存令牌与旧 `localStorage` 自动清理迁移、`BroadcastChannel` + `navigator.locks` 跨标签页单飞续期），同时完整保留 `createPublicOAuthClient`、`AuthRequestContext` 与 `PublicOAuthError`。
-- **API**：`createStellarApiClient`、`StellarApiError`（统一响应信封解包、语种头与 Bearer 注入、401 单次强制续期重试），同时保留 `createHttpClient`、`ApiError`、`classifyApiError`。
+- **Auth & Tianquan Session（Zero-Token BFF）**：`TianquanSessionProvider`、`useTianquanSession`、`inspectTianquanSessionProfile`、`loadTianquanSessionProfile`、`redirectToBffLogin`、`logoutTianquanSession`、`AuthRequestContext`（完全基于同源 BFF `/bff/auth/login`、`/bff/auth/me`、`/bff/auth/logout` 与 `X-CSRF: 1`，浏览器零 Token 存储与传输，`BroadcastChannel` 仅广播零凭据状态事件）。
+- **API**：`createStellarApiClient`、`StellarApiError`、`createHttpClient`、`ApiError`、`classifyApiError`（同源 `credentials: 'same-origin'`、`X-CSRF: 1` 强制注入、统一响应信封解包、401 立即顶层跳转登录或触发 `onUnauthorized`）。
 - **Permissions**：独立 `/permissions` 入口提供类型化静态声明、`ResourceKey<T>`、不依赖 React 的 `evaluateRequirement` 与 `FrontendResourceRegistry`。AST 导出和固定合同制品准备见 [离线工具说明](../../scripts/permissions/README.md)。
 - **i18n & 天枢运行时**：`createStellarAppI18n`、`ensureStellarAppI18n`、`usePlatformLocale`（`useSyncExternalStore` + `tianshuLocaleHost` 双向同步）、`useTianshuPageI18n`、`fetchTianshuRuntimePages`，以及 `initI18n`、`I18nProvider`、`useT`、`changeLanguage`、`currentLanguage`、`createPageI18nLoader`。
 - **App Shell**：`mountStellarConsole`、`StellarConsoleApp`（统一 Wujie / 独立挂载、声明式路由与菜单分组、Workbench 目录桥接与页面级权限裁剪）。
@@ -31,26 +31,40 @@ const config: EnterpriseLayoutConfig = {
 }
 ```
 
-## PUBLIC OAuth 登录与直连请求
+## Zero-Token BFF 同源认证与请求
 
-从受控部署配置读取 `PublicOAuthRegistration`。配置包含准确的 HTTPS issuer、authorization endpoint、token endpoint、JWKS 地址、redirect URI、Resource、API base 和 scopes。启用授柄 `browser_binding` 的注册须设置 `browserBound: true`。
+浏览器端不持有、不存储、不刷新任何 Access Token / Refresh Token / ID Token。所有登录、会话探活与登出均通过当前租户域名的同源 BFF 端点（`/bff/auth/login`、`/bff/auth/me`、`/bff/auth/logout`）完成，业务请求统一携带 `credentials: 'same-origin'` 与 `X-CSRF: 1`。
 
 ```ts
-import { createPublicOAuthClient, createHttpClient, type PublicOAuthRegistration } from '@stellar-enclosure/stellar-enclosure-web-shared'
+import {
+  AuthRequestContext,
+  createHttpClient,
+  createStellarApiClient,
+  redirectToBffLogin,
+} from '@stellar-enclosure/stellar-enclosure-web-shared'
 
-export function createConsoleAuth(registered: PublicOAuthRegistration) {
-  const auth = createPublicOAuthClient({ registrations: [registered], activeResource: registered.id })
-  const authority = auth.authority()
-  const api = createHttpClient({ baseUrl: authority.apiBaseUrl, authority })
-  return { auth, authority, api }
+export function createConsoleClients() {
+  const context = new AuthRequestContext()
+  const http = createHttpClient({
+    baseUrl: '/tianshu',
+    authority: {
+      apiBaseUrl: '/tianshu',
+      context,
+      invalidate: () => context.invalidate(),
+    },
+    onAuthError: (status) => {
+      if (status === 401) redirectToBffLogin()
+    },
+  })
+  const api = createStellarApiClient({
+    defaultBasePath: '/tianshu/',
+    apiPathPrefix: '/api/v1/tianshu',
+  })
+  return { context, http, api }
 }
 ```
 
-登录按钮调用 `auth.login('/dashboard')`。精确登记的回调页调用 `auth.completeRedirect()`，随后用返回的 `identity` 和 `returnTo` 更新应用并导航。SDK 从地址栏移除 code/state，校验授权事务、ID token 与 Resource access token。页面刷新后按需重新授权。退出时调用 `auth.logout()` 清理本地身份，调用 `auth.logout({ sso: true })` 同时进入授柄的 SSO 退出确认页。
-
-其他资源使用各自的登记配置。用户动作可调用 `auth.authorizeInPopup(resourceId)`；该资源登记的弹窗回调页调用 `relayPublicOAuthPopupCode(popupRedirectUri)`。弹窗被拦截时，由应用提供 `auth.selectResource(resourceId)` 加 `auth.login()` 的顶层导航入口。仅在同一租户发行者下保留多个资源授权。
-
-`createHttpClient` 用固定 `authority.apiBaseUrl` 发送当前资源的 Bearer 并保留调用方 `AbortSignal`。401 使该资源授权失效，403 交给权限视图处理，503 表示权威不可用。SSE 通过 `withEventStream` 传递 `Last-Event-ID` 和取消信号，调用方负责解析和断点续读。`new Rbac3ApiClient({ transport: api })` 使用同一客户端。应用保持自己的登录触发与权限 bootstrap，写请求由用户或应用显式发起。
+`createHttpClient` 支持同源相对前缀（如 `'/tianshu'`）与同源 `https://` 地址，自动注入 `credentials: 'same-origin'` 与 `X-CSRF: 1` 并保留调用方 `AbortSignal`。401 使 `AuthRequestContext` 当前代数失效并通知 `onAuthError(401)`，403 交给权限视图处理。SSE 通过 `withEventStream` 传递 `Last-Event-ID` 和取消信号。`new Rbac3ApiClient({ transport: http })` 复用同一零 Token 传输层。
 
 ## 权限视图、Guard 与字段体验
 

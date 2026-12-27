@@ -1,8 +1,10 @@
 import {
   buildStellarAuthHeaders,
-  ensureTianquanAccessToken,
   findTianquanHostBridge,
   readRuntimeApiPrefix,
+  redirectToBffLogin,
+  STELLAR_CSRF_HEADER,
+  STELLAR_CSRF_HEADER_VALUE,
 } from '../auth/tianquanSession'
 import {
   isEnglishLocale,
@@ -98,10 +100,6 @@ export interface CreateStellarApiClientOptions {
   readonly appCode?: string
   readonly getLocale?: () => string
   readonly getAuthHeaders?: (signal?: AbortSignal) => Promise<Record<string, string>>
-  readonly refreshToken?: (
-    signal?: AbortSignal,
-    rejectedToken?: string | null,
-  ) => Promise<string | null>
   readonly tenantHeaderName?: string
   readonly getTenantCode?: () => string | undefined
   readonly onUnauthorized?: () => void
@@ -159,13 +157,13 @@ function isBinaryOrFormBody(body: unknown): body is BodyInit {
   )
 }
 
-function extractBearerToken(headers: Record<string, string>): string | null {
-  const auth = headers.Authorization ?? headers.authorization
-  if (typeof auth === 'string' && auth.toLowerCase().startsWith('bearer ')) {
-    const token = auth.slice(7).trim()
-    return token || null
+function stripForbiddenHeaderKeys(headers: Record<string, string>): void {
+  for (const key of Object.keys(headers)) {
+    const lower = key.toLowerCase()
+    if (lower === 'authorization' || lower === 'x-csrf') {
+      delete headers[key]
+    }
   }
-  return null
 }
 
 function defaultLocalizedErrorMessage(status: number, locale: string): string {
@@ -237,7 +235,6 @@ export function createStellarApiClient(
           signal: reqOptions.signal,
         })
 
-    const usedBearer = extractBearerToken(authHeaders)
     const headers: Record<string, string> = {
       Accept: 'application/json',
       'Accept-Language': locale,
@@ -269,35 +266,17 @@ export function createStellarApiClient(
       Object.assign(headers, reqOptions.headers)
     }
 
+    stripForbiddenHeaderKeys(headers)
+    headers[STELLAR_CSRF_HEADER] = STELLAR_CSRF_HEADER_VALUE
+
     const url = buildUrl(path, reqOptions.params)
-    const dispatch = (hdrs: Record<string, string>) =>
-      fetcher(url, {
-        method,
-        credentials: 'same-origin',
-        headers: hdrs,
-        body: serializedBody,
-        signal: reqOptions.signal,
-      })
-
-    let resp = await dispatch(headers)
-
-    if (resp.status === 401) {
-      const refreshedToken = options.refreshToken
-        ? await options.refreshToken(reqOptions.signal, usedBearer)
-        : await ensureTianquanAccessToken(reqOptions.signal, {
-            forceRefresh: true,
-            rejectedToken: usedBearer,
-          })
-      if (refreshedToken && refreshedToken !== usedBearer) {
-        resp = await dispatch({
-          ...headers,
-          Authorization: `Bearer ${refreshedToken}`,
-        })
-      }
-      if (resp.status === 401) {
-        options.onUnauthorized?.()
-      }
-    }
+    const resp = await fetcher(url, {
+      method,
+      credentials: 'same-origin',
+      headers,
+      body: serializedBody,
+      signal: reqOptions.signal,
+    })
 
     if (resp.status === 204 && resp.ok) {
       return undefined as T
@@ -327,6 +306,23 @@ export function createStellarApiClient(
       typeof envelope?.code === 'number' || typeof envelope?.code === 'string'
         ? envelope.code
         : undefined
+
+    if (resp.status === 401) {
+      if (options.onUnauthorized) {
+        options.onUnauthorized()
+      } else {
+        redirectToBffLogin()
+      }
+      const message =
+        (typeof envelope?.message === 'string' && envelope.message.trim()) ||
+        defaultLocalizedErrorMessage(401, locale)
+      throw new StellarApiError(401, message, {
+        code: rawCode,
+        errorCode,
+        traceId,
+        decisionId,
+      })
+    }
 
     if (!resp.ok || (envelope && envelope.success === false)) {
       const effectiveStatus = !resp.ok

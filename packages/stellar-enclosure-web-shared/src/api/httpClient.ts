@@ -1,12 +1,14 @@
-import { ApiError } from './errors'
 import { appendApiPath, AuthRequestContext, normalizeApiBase } from '../auth/authRequestContext'
+import { STELLAR_CSRF_HEADER, STELLAR_CSRF_HEADER_VALUE } from '../auth/tianquanSession'
+import { ApiError } from './errors'
 
 export interface ResourceRequestAuthority {
   readonly apiBaseUrl: string
-  readonly resource: string
+  readonly resource?: string
   readonly context: AuthRequestContext
   beforeRequest?(signal: AbortSignal): Promise<void>
-  authorizationHeader(): string
+  /** @deprecated Zero-token BFF architecture never sends browser Authorization headers. */
+  authorizationHeader?(): string
   invalidate(): void
 }
 
@@ -33,11 +35,10 @@ export interface HttpRequestOptions {
   readonly allowEmptyResponse?: boolean
 }
 
-/** A business request is dispatched once with the verified authorization for its API origin. */
+/** A business request is dispatched once via same-origin BFF session credentials and X-CSRF protection. */
 export const createHttpClient = (config: HttpClientConfig): HttpClient => {
   const { authority, onAuthError, timeout = 30_000 } = config
   const baseUrl = normalizeApiBase(config.baseUrl)
-  if (!baseUrl.startsWith('https://')) throw new TypeError('API base must be an absolute HTTPS URL')
   if ((!authority && config.anonymous !== true) || (authority && config.anonymous !== undefined)) {
     throw new TypeError('Choose a resource authorization or explicitly allow anonymous requests')
   }
@@ -62,6 +63,7 @@ export const createHttpClient = (config: HttpClientConfig): HttpClient => {
     const capture = context.capture(init.signal ?? undefined)
     capture.assertCurrent()
     headers.set('Accept', accept)
+    headers.set(STELLAR_CSRF_HEADER, STELLAR_CSRF_HEADER_VALUE)
     if (shouldSetJsonContentType(init.body) && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
 
     const deadline = new AbortController()
@@ -73,9 +75,8 @@ export const createHttpClient = (config: HttpClientConfig): HttpClient => {
         capture.assertCurrent()
         signal.throwIfAborted()
       }
-      if (authority) headers.set('Authorization', authority.authorizationHeader())
       const response = await fetcher(url, {
-        ...init, credentials: 'omit', headers, signal, redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
+        ...init, credentials: 'same-origin', headers, signal, redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
       })
       capture.assertCurrent()
       signal.throwIfAborted()

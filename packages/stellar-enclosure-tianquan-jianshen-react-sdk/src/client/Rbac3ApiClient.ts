@@ -15,7 +15,7 @@ export interface Rbac3ApiClientOptions {
   readonly transport: { request<T>(path: string, init?: RequestInit): Promise<T> }
 }
 
-/** Adapts the authorization envelope. The shared browser transport attaches the resource Bearer and manages cancellation. */
+/** Adapts the authorization envelope. The shared same-origin BFF transport manages session credentials, CSRF headers, and cancellation. */
 export class Rbac3ApiClient implements Rbac3Client {
   constructor(private readonly options: Rbac3ApiClientOptions) {}
 

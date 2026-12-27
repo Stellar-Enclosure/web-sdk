@@ -65,7 +65,12 @@ export const normalizeApiBase = (value: string): string => {
   const base = value.endsWith('/') ? value.slice(0, -1) : value
   if (base === '') return base
   const relative = base.startsWith('/') && !base.startsWith('//')
-  const url = new URL(base, relative ? 'https://relative.invalid' : undefined)
+  let url: URL
+  try {
+    url = new URL(base, relative ? 'https://relative.invalid' : undefined)
+  } catch {
+    throw new TypeError('API base must be a canonical HTTPS origin or local prefix')
+  }
   if (url.protocol !== 'https:' || url.username || url.password || (relative && url.origin !== 'https://relative.invalid')
     || (relative ? url.pathname !== base : url.origin + url.pathname.replace(/\/$/, '') !== base)) {
     throw new TypeError('API base must be a canonical HTTPS origin or local prefix')

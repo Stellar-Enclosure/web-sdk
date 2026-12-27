@@ -7,15 +7,12 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import type { PublicOAuthClient } from './gatewayAuthClient'
 import {
   buildStellarAuthHeaders,
-  createStellarOAuthClient,
   inspectTianquanSessionProfile,
   isEmbeddedInPortal,
   logoutTianquanSession,
-  readTianquanAccessToken,
-  restoreStellarOAuthSession,
+  redirectToBffLogin,
   subscribeTianquanSessionEvents,
   type TianquanSessionProfile,
 } from './tianquanSession'
@@ -35,20 +32,21 @@ export interface TianquanLocalDevFallbackProfile {
   readonly staffId?: string
   readonly username?: string
   readonly displayName?: string
+  readonly avatarUrl?: string
   readonly subscribedApps?: readonly string[]
   readonly roleCodes?: readonly string[]
   readonly roleNames?: readonly string[]
   readonly pageCodes?: readonly string[]
   readonly actionCodes?: readonly string[]
   readonly permissions?: readonly string[]
+  readonly sessionExpiresAt?: string
 }
 
 export interface TianquanSessionProviderProps {
   readonly appCode?: string
-  readonly oauthClient?: PublicOAuthClient | null
-  readonly enableOAuthFallback?: boolean
   readonly localDevFallbackProfile?: TianquanLocalDevFallbackProfile | boolean | null
   readonly strictPermissions?: boolean
+  readonly strictBffAuth?: boolean
   readonly portalLoginUrl?: string
   readonly children: ReactNode
 }
@@ -79,6 +77,11 @@ export interface TianquanSessionContextValue {
 const TianquanSessionContext = createContext<TianquanSessionContextValue | null>(null)
 const EMPTY_STRING_LIST: readonly string[] = []
 
+function hasDeployedRuntimeConfig(): boolean {
+  if (typeof window === 'undefined') return false
+  return Boolean((window as { __STELLAR_CONFIG__?: unknown }).__STELLAR_CONFIG__)
+}
+
 function buildLocalFallbackProfile(
   input: TianquanLocalDevFallbackProfile | true,
   appCode?: string,
@@ -96,33 +99,28 @@ function buildLocalFallbackProfile(
     ...(cfg.staffId ? { staffId: cfg.staffId } : {}),
     username,
     displayName,
+    ...(cfg.avatarUrl ? { avatarUrl: cfg.avatarUrl } : {}),
     subscribedApps: cfg.subscribedApps ?? (appCode ? [appCode] : []),
     roleCodes: cfg.roleCodes ?? [],
     roleNames: cfg.roleNames ?? [],
     pageCodes: cfg.pageCodes ?? [],
     actionCodes,
     permissions,
+    ...(cfg.sessionExpiresAt ? { sessionExpiresAt: cfg.sessionExpiresAt } : {}),
   }
 }
 
 export function TianquanSessionProvider({
   appCode,
-  oauthClient: explicitOAuthClient,
-  enableOAuthFallback = true,
   localDevFallbackProfile = true,
   strictPermissions = false,
-  portalLoginUrl = '/portal/',
+  strictBffAuth = false,
+  portalLoginUrl,
   children,
 }: TianquanSessionProviderProps) {
   const [status, setStatus] = useState<TianquanSessionStatus>('loading')
   const [profile, setProfile] = useState<TianquanSessionProfile | null>(null)
   const [error, setError] = useState<string | undefined>(undefined)
-
-  const resolvedOAuthClient = useMemo<PublicOAuthClient | null>(() => {
-    if (!enableOAuthFallback) return null
-    if (explicitOAuthClient !== undefined) return explicitOAuthClient
-    return appCode ? createStellarOAuthClient(appCode) : null
-  }, [appCode, enableOAuthFallback, explicitOAuthClient])
 
   const bootstrap = useCallback(
     async (signal?: AbortSignal) => {
@@ -144,36 +142,11 @@ export function TianquanSessionProvider({
           return
         }
 
-        if (resolvedOAuthClient) {
-          const oauthIdentity = await restoreStellarOAuthSession(resolvedOAuthClient, signal)
-          if (signal?.aborted) return
-          if (oauthIdentity) {
-            const username = oauthIdentity.username || oauthIdentity.subject
-            const displayName =
-              oauthIdentity.displayName || oauthIdentity.username || oauthIdentity.subject
-            setProfile({
-              tenantId: oauthIdentity.tenantId,
-              tenantCode: oauthIdentity.tenantId === '1' ? 'control' : oauthIdentity.tenantId,
-              superAdmin: oauthIdentity.tenantId === '1',
-              username,
-              displayName,
-              subscribedApps: appCode ? [appCode] : [],
-              roleCodes: [],
-              roleNames: [],
-              pageCodes: [],
-              actionCodes: [],
-              permissions: [],
-            })
-            setStatus('authenticated')
-            return
-          }
-        }
-
         if (
+          !strictBffAuth &&
           localDevFallbackProfile &&
-          !readTianquanAccessToken() &&
-          !resolvedOAuthClient &&
-          !isEmbeddedInPortal()
+          !isEmbeddedInPortal() &&
+          !hasDeployedRuntimeConfig()
         ) {
           setProfile(buildLocalFallbackProfile(localDevFallbackProfile, appCode))
           setStatus('authenticated')
@@ -183,13 +156,15 @@ export function TianquanSessionProvider({
         setProfile(null)
         setStatus('unauthenticated')
       } catch (err) {
-        if (signal?.aborted) return
+        if (signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+          return
+        }
         setProfile(null)
         setStatus('error')
         setError(err instanceof Error ? err.message : '身份认证校验失败')
       }
     },
-    [appCode, localDevFallbackProfile, resolvedOAuthClient],
+    [appCode, localDevFallbackProfile, strictBffAuth],
   )
 
   useEffect(() => {
@@ -203,41 +178,29 @@ export function TianquanSessionProvider({
   }, [bootstrap])
 
   useEffect(() => {
-    return subscribeTianquanSessionEvents(() => {
-      if (!readTianquanAccessToken() && !localDevFallbackProfile) {
+    return subscribeTianquanSessionEvents((event) => {
+      if (event.type === 'LOGGED_OUT') {
         setProfile(null)
         setStatus('unauthenticated')
+      } else if (event.type === 'SESSION_UPDATED') {
+        void bootstrap()
       }
     })
-  }, [localDevFallbackProfile])
+  }, [bootstrap])
 
-  const login = useCallback(
-    async (returnTo = '/') => {
-      setError(undefined)
-      if (resolvedOAuthClient) {
-        try {
-          await resolvedOAuthClient.login(returnTo)
-          return
-        } catch (err) {
-          setError(err instanceof Error ? err.message : '无法发起统一身份登录')
-        }
-      }
-      if (typeof window !== 'undefined') {
-        window.location.assign(portalLoginUrl)
-      }
-    },
-    [portalLoginUrl, resolvedOAuthClient],
-  )
+  const login = useCallback(async (returnTo?: string) => {
+    setError(undefined)
+    redirectToBffLogin(returnTo)
+  }, [])
 
   const logout = useCallback(async () => {
     await logoutTianquanSession({
-      oauthClient: resolvedOAuthClient,
-      redirectToPortal: true,
+      redirectToLogin: true,
       portalLoginUrl,
     })
     setProfile(null)
     setStatus('unauthenticated')
-  }, [portalLoginUrl, resolvedOAuthClient])
+  }, [portalLoginUrl])
 
   const refresh = useCallback(async () => {
     await bootstrap()
@@ -246,11 +209,10 @@ export function TianquanSessionProvider({
   const buildHeaders = useCallback(
     (signal?: AbortSignal) =>
       buildStellarAuthHeaders({
-        oauthClient: resolvedOAuthClient,
         appCode,
         signal,
       }),
-    [appCode, resolvedOAuthClient],
+    [appCode],
   )
 
   const authenticated = status === 'authenticated'

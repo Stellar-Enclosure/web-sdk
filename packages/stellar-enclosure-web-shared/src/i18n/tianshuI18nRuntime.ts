@@ -1,6 +1,6 @@
 import i18next from 'i18next'
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
-import { readTianquanAccessToken } from '../auth/tianquanSession'
+import { getStellarCsrfHeaders } from '../auth/tianquanSession'
 import { changeLanguage, initI18n } from './index'
 
 export const TIANSHU_LOCALE_STORAGE_KEY = 'stellar.portal.tianshu.locale'
@@ -46,7 +46,6 @@ export interface UseTianshuPageI18nOptions {
   readonly fallback?: TianshuFallbackCatalog
   readonly baseUrl?: string
   readonly enabled?: boolean
-  readonly getAccessToken?: () => string | null | undefined
 }
 
 export type StellarI18nCatalogs = Readonly<
@@ -334,23 +333,6 @@ export function clearTianshuRuntimeI18nCache(): void {
   }
 }
 
-function resolveDefaultAccessToken(): string | null {
-  const hostOrSessionToken = readTianquanAccessToken()
-  if (hostOrSessionToken && hostOrSessionToken.trim()) {
-    return hostOrSessionToken.trim()
-  }
-  const keys = ['stellar.tianquan.access_token', 'tianquan_access_token', 'access_token']
-  for (const key of keys) {
-    try {
-      const val = window.sessionStorage.getItem(key) || window.localStorage.getItem(key)
-      if (val && val.trim()) return val.trim()
-    } catch {
-      // ignore
-    }
-  }
-  return null
-}
-
 function normalizeBaseUrl(baseUrl?: string): string {
   const raw = (baseUrl ?? '/tianshu').trim()
   if (!raw || raw === '/') return ''
@@ -378,7 +360,10 @@ export async function fetchTianshuRuntimeLocales(
   const url = `${normalizeBaseUrl(options.baseUrl)}/api/v1/tianshu/i18n/runtime/locales`
   const resp = await fetch(url, {
     method: 'GET',
-    headers: { Accept: 'application/json' },
+    headers: {
+      Accept: 'application/json',
+      ...getStellarCsrfHeaders(),
+    },
     credentials: 'same-origin',
     signal: options.signal,
   })
@@ -396,7 +381,6 @@ export async function fetchTianshuRuntimePages(options: {
   readonly locale: string
   readonly appCode?: string
   readonly baseUrl?: string
-  readonly accessToken?: string | null
   readonly signal?: AbortSignal
   readonly force?: boolean
 }): Promise<TianshuRuntimePagesPayload> {
@@ -429,10 +413,7 @@ export async function fetchTianshuRuntimePages(options: {
   const headers: Record<string, string> = {
     Accept: 'application/json',
     'Accept-Language': locale,
-  }
-  const token = options.accessToken !== undefined ? options.accessToken : resolveDefaultAccessToken()
-  if (token) {
-    headers.Authorization = `Bearer ${token}`
+    ...getStellarCsrfHeaders(),
   }
 
   const requestPromise = fetch(`${base}/api/v1/tianshu/i18n/runtime/pages?${params.toString()}`, {
@@ -530,7 +511,7 @@ export function useTianshuPageI18n(
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [codesKey],
   )
-  const { appCode, baseUrl, enabled: enabledOpt, fallback, getAccessToken } = options
+  const { appCode, baseUrl, enabled: enabledOpt, fallback } = options
   const [remoteState, setRemoteState] = useState<{
     readonly requestKey: string
     readonly elements: Readonly<Record<string, string>>
@@ -544,13 +525,11 @@ export function useTianshuPageI18n(
     if (!enabled) return
     const controller = new AbortController()
     let active = true
-    const token = getAccessToken ? getAccessToken() : undefined
     void fetchTianshuRuntimePages({
       pageCodes: normalizedCodes,
       locale,
       appCode,
       baseUrl,
-      accessToken: token,
       signal: controller.signal,
       force: refreshNonce > 0,
     })
@@ -565,7 +544,7 @@ export function useTianshuPageI18n(
       active = false
       controller.abort()
     }
-  }, [enabled, normalizedCodes, locale, appCode, baseUrl, getAccessToken, refreshNonce, requestKey])
+  }, [enabled, normalizedCodes, locale, appCode, baseUrl, refreshNonce, requestKey])
 
   const loading = enabled && remoteState.requestKey !== requestKey
 
